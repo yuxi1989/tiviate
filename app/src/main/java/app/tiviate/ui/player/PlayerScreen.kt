@@ -21,6 +21,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -46,6 +47,7 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import app.tiviate.data.AppSettings
 import app.tiviate.data.Category
 import app.tiviate.data.DisplayMode
+import app.tiviate.data.PlaylistChannel
 import app.tiviate.data.UpDownMode
 import app.tiviate.ui.organise.ChannelSheet
 import app.tiviate.ui.organise.SheetTarget
@@ -207,6 +209,9 @@ fun PlayerScreen() {
                 "option_quality", t("Quality"),
                 if (playback.videoHeight > 0) "${playback.videoWidth} × ${playback.videoHeight}" else t("Automatic"),
             ) { pick("option_quality", PickerKind.QUALITY) },
+            if (catchup == null && vm.sourceCount.value > 1) OptionItem("option_sources", t("Sources"), tf("Link %d / %d", vm.currentLine(), vm.sourceCount.value)) {
+                pick("option_sources", PickerKind.SOURCES)
+            } else null,
             OptionItem("option_stats", t("Stats"), if (showStats) t("On") else t("Off")) { vm.lastOptionTag = "option_stats"; vm.toggleStats() },
             OptionItem("option_sleep", t("Sleep timer"), sleepMinutes?.let { tf("%d min left", it) } ?: t("Off")) { pick("option_sleep", PickerKind.SLEEP) },
             OptionItem("option_multiview", t("Multi-view"), null) { vm.lastOptionTag = "option_multiview"; vm.close(); nav.push(Screen.MultiView) },
@@ -296,7 +301,7 @@ fun PlayerScreen() {
                     !down -> Unit
                     overlay == Overlay.Banner && vm.canPeek -> vm.peek(forward = false)
                     // The channel list first; Left again opens the categories.
-                    else -> openPanel(categories = false)
+                    else -> vm.open(Overlay.Timeshift)
                 }
                 return true
             }
@@ -418,12 +423,48 @@ fun PlayerScreen() {
         val bannerChannel = pending ?: current
         when (val o = overlay) {
             Overlay.None -> Unit
+            // Left: this channel's own programmes, ready to be watched again.
+            Overlay.Timeshift -> {
+                val ch = current
+                val tsNow = app.tiviate.ui.components.rememberNow()
+                val tsProgrammes = app.tiviate.ui.guide.rememberChannelProgrammes(ch, 1, tsNow)
+                // Int.MIN_VALUE until the guide data is in: nothing is chosen then, so a fast OK can't
+                // start the list's first (oldest) programme by accident.
+                var tsIndex by remember(ch?.stableKey) { mutableIntStateOf(Int.MIN_VALUE) }
+                LaunchedEffect(tsProgrammes, ch?.stableKey) {
+                    if (tsIndex == Int.MIN_VALUE || tsIndex !in tsProgrammes.indices) tsIndex = app.tiviate.ui.guide.onAirIndex(tsProgrammes, tsNow)
+                }
+                TimeshiftPanel(
+                    channel = ch,
+                    programmes = tsProgrammes,
+                    now = tsNow,
+                    selected = if (tsIndex == Int.MIN_VALUE) -1 else tsIndex,
+                    onMove = { tsIndex = it },
+                    onPlay = { p ->
+                        ch?.let { c ->
+                            when {
+                                p.stopMs <= tsNow && app.tiviate.core.catchup.Catchup.available(c.catchupType, c.catchupSource, c.catchupDays, p.startMs, p.stopMs, tsNow) -> {
+                                    graph.player.playCatchup(c, playlist, p.title, p.startMs, p.stopMs)
+                                    vm.close()
+                                }
+                                p.startMs <= tsNow -> { vm.close(); vm.tune(c) }
+                                else -> vm.showToast(t("This programme hasn't started yet"))
+                            }
+                        }
+                    },
+                    onClose = { vm.close() },
+                )
+            }
             Overlay.Banner -> bannerChannel?.let {
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom, horizontalAlignment = Alignment.CenterHorizontally) {
                     SeekBar(engine, Modifier.padding(horizontal = Tokens.SafeMargin), interactive = false, span = catchup?.let { it.startMs to it.stopMs })
                     ZapBanner(
                         it, it.epgRef?.let(vm.nowNext::get), playback, settings.showChannelNumbers, requestInfo = { ref -> vm.loadNowNext(listOf(ref)) },
-                        source = playingFrom?.takeIf { pending == null }?.let { from -> tf("Playing from %s", from.playlist.name) }
+                        source = playingFrom?.takeIf { pending == null }?.let { from ->
+                            // A link of the same channel (multi-source) shows as a line; another playlist keeps its name.
+                            if (from.playlist.id == current?.playlistId) tf("Link %d", vm.currentLine())
+                            else tf("Playing from %s", from.playlist.name)
+                        }
                             ?: if (settings.showPlaylistAndGroup) listOfNotNull(playlist?.name, it.groupName).joinToString("  ·  ") else null,
                     )
                 }
@@ -612,6 +653,26 @@ fun PlayerScreen() {
                         choices = AUDIO_SYNC_STEPS.map { ms -> Choice(audioSyncLabel(ms), ms == settings.audioOffsetMs) { save { it.copy(audioOffsetMs = ms) }; done() } },
                         tag = "audio_sync_dialog", onDismiss = { done() },
                     )
+                    PickerKind.SOURCES -> {
+                        val ch = current
+                        val sources = produceState<List<PlaylistChannel>?>(null, o, playback.channelKey) {
+                            value = ch?.let { vm.sources(it) }
+                        }
+                        when (val list = sources.value) {
+                            null -> done()
+                            else -> ChoiceDialog(
+                                title = t("Sources"),
+                                choices = list.mapIndexed { i, src ->
+                                    Choice(
+                                        tf("Link %d", i + 1),
+                                        playback.channelKey == src.channel.stableKey || playback.channelKey == "${src.channel.playlistId}:${src.channel.stableKey}",
+                                    ) { vm.playSource(src); done() }
+                                },
+                                empty = t("This channel has only one link."),
+                                tag = "sources_dialog", onDismiss = { done() },
+                            )
+                        }
+                    }
                     PickerKind.SLEEP -> ChoiceDialog(
                         title = t("Sleep timer"),
                         choices = listOf(Choice(t("Off"), sleepMinutes == null) { graph.player.setSleepTimer(null); done() }) +
