@@ -34,6 +34,8 @@ data class PlaybackState(
     val error: String? = null,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    /** The new channel's first picture is on screen: the frame kept from the previous one can go. */
+    val firstFrame: Boolean = false,
     val frameRate: Float? = null,
     val audioLabel: String? = null,
     val retrying: Int = 0,
