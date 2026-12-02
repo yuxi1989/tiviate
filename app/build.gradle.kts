@@ -13,7 +13,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.tiviate"
+        applicationId = "app.tiviate.cn"
         minSdk = 24
         targetSdk = 35
         versionCode = 30
@@ -49,7 +49,8 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.findByName("release")
+            // Local build: signed with the debug key so it can replace the debug install (same signature).
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
