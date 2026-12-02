@@ -212,6 +212,11 @@ class Media3Engine(
             _state.update { it.copy(videoWidth = videoSize.width, videoHeight = videoSize.height) }
         }
 
+        /** READY comes before the decoder has drawn anything: only this means the picture is back. */
+        override fun onRenderedFirstFrame() {
+            _state.update { it.copy(firstFrame = true) }
+        }
+
         override fun onTracksChanged(tracks: Tracks) {
             if (settings.preferSurround && !surroundChecked) preferSurround(tracks)
             if (!subtitlesChecked) englishChannelSubtitles(tracks)
