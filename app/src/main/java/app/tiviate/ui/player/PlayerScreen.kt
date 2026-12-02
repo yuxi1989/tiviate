@@ -27,6 +27,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import android.os.SystemClock
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +47,7 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import app.tiviate.data.AppSettings
 import app.tiviate.data.Category
 import app.tiviate.data.DisplayMode
+import app.tiviate.data.PlaylistChannel
 import app.tiviate.data.UpDownMode
 import app.tiviate.ui.organise.ChannelSheet
 import app.tiviate.ui.organise.SheetTarget
@@ -89,6 +91,15 @@ fun PlayerScreen() {
     val groups by vm.groups.collectAsStateWithLifecycle()
     val favorites by vm.favoriteKeys.collectAsStateWithLifecycle()
     val catchup by graph.player.catchup.collectAsStateWithLifecycle()
+    // An archived programme: its announced span labels (and widens) the seek bar.
+    val catchupSpan = catchup?.let { it.startMs to it.stopMs }
+    // OK on the info bar while an archive plays hands the arrows to the seek bar (Bar to the channel row).
+    var barSeek by remember { mutableStateOf(false) }
+    val barSeekFocus = remember { FocusRequester() }
+    LaunchedEffect(barSeek) { if (barSeek) vm.holdBanner() }
+    // The archive runs on into the next stretch (new player, new bar): the arrows stay on the bar.
+    LaunchedEffect(catchup) { if (barSeek) focusSoon(barSeekFocus) }
+    LaunchedEffect(overlay) { if (overlay != Overlay.Banner) barSeek = false }
     val customGroups by vm.customGroups.collectAsStateWithLifecycle()
     app.tiviate.ui.guide.FollowCustomGroup(category, customGroups) { vm.selectCategory(it) }
     var sheet by remember { mutableStateOf<SheetTarget?>(null) }
@@ -157,6 +168,10 @@ fun PlayerScreen() {
     LaunchedEffect(inFullscreen, playback.error) {
         if (inFullscreen && playback.error == null) focusSoon(rootFocus)
     }
+    // OK on the info bar (archive playing) hands the arrows to the seek bar; Up/Down give them back.
+    LaunchedEffect(barSeek) {
+        if (barSeek) focusSoon(barSeekFocus) else if (overlay == Overlay.Banner) focusSoon(rootFocus)
+    }
 
     fun openPanel(categories: Boolean) {
         val ch = current
@@ -203,6 +218,9 @@ fun PlayerScreen() {
                 "option_quality", t("Quality"),
                 if (playback.videoHeight > 0) "${playback.videoWidth} × ${playback.videoHeight}" else t("Automatic"),
             ) { pick("option_quality", PickerKind.QUALITY) },
+            if (catchup == null && vm.sourceCount.value > 1) OptionItem("option_sources", t("Sources"), tf("%d links", vm.sourceCount.value)) {
+                pick("option_sources", PickerKind.SOURCES)
+            } else null,
             OptionItem("option_stats", t("Stats"), if (showStats) t("On") else t("Off")) { vm.lastOptionTag = "option_stats"; vm.toggleStats() },
             OptionItem("option_sleep", t("Sleep timer"), sleepMinutes?.let { tf("%d min left", it) } ?: t("Off")) { pick("option_sleep", PickerKind.SLEEP) },
             OptionItem("option_multiview", t("Multi-view"), null) { vm.lastOptionTag = "option_multiview"; vm.close(); nav.push(Screen.MultiView) },
@@ -261,7 +279,13 @@ fun PlayerScreen() {
             AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
                 when (okPress.onKey(native)) {
                     // "OK opens the channel list" (Settings): the list on the playing channel, as TiviMate has it.
-                    KeyAction.Short -> if (!vm.commitPeek()) { if (settings.okOpensChannelList) openPanel(categories = false) else vm.open(Overlay.Options) }
+                    KeyAction.Short -> when {
+                        vm.commitPeek() -> Unit
+                        // Watching the archive with the info bar up: OK picks the seek bar, then Left/Right move 10 s.
+                        overlay == Overlay.Banner && catchup != null -> barSeek = true
+                        settings.okOpensChannelList -> openPanel(categories = false)
+                        else -> vm.open(Overlay.Options)
+                    }
                     KeyAction.Long -> vm.open(Overlay.Options)
                     KeyAction.None -> Unit
                 }
@@ -291,8 +315,8 @@ fun PlayerScreen() {
                     settings.leftRightZap -> if (down && native.repeatCount % 3 == 0) vm.zap(forward = false)
                     !down -> Unit
                     overlay == Overlay.Banner && vm.canPeek -> vm.peek(forward = false)
-                    // Left on the stream: this channel's own programmes (catch-up), not the channel list.
-                    else -> vm.open(Overlay.Timeshift)
+                    // Left on the stream: the guide (owner's choice; the archive moved to Right).
+                    else -> openGuide()
                 }
                 return true
             }
@@ -304,6 +328,8 @@ fun PlayerScreen() {
                     right && settings.leftRightZap -> if (down && native.repeatCount % 3 == 0) vm.zap(forward = true)
                     !down -> Unit
                     right && overlay == Overlay.Banner && vm.canPeek -> vm.peek(forward = true)
+                    // Right on the stream: this channel's own programmes, ready to be watched again.
+                    right -> vm.open(Overlay.Timeshift)
                     else -> openGuide()
                 }
                 return true
@@ -411,23 +437,43 @@ fun PlayerScreen() {
             )
         }
 
+        // Watching the archive, not the live channel: say so, top right (under the clock when it sits there).
+        if (catchup != null && inFullscreen) {
+            val underClock = settings.clockCorner == app.tiviate.data.ClockCorner.TOP_RIGHT
+            androidx.tv.material3.Text(
+                t("Timeshift"),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = if (underClock) 80.dp else 28.dp, end = 28.dp)
+                    .background(Tokens.Scrim, Tokens.SmallShape)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("timeshift_badge"),
+                style = androidx.compose.ui.text.TextStyle(
+                    color = Tokens.Cyan, fontSize = Tokens.CaptionSize,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                ),
+            )
+        }
+
         val bannerChannel = pending ?: current
         when (val o = overlay) {
             Overlay.None -> Unit
-            // Left: this channel's own programmes, ready to be watched again.
+            // Right: this channel's own programmes, ready to be watched again.
             Overlay.Timeshift -> {
                 val ch = current
                 val tsNow = app.tiviate.ui.components.rememberNow()
                 val tsProgrammes = app.tiviate.ui.guide.rememberChannelProgrammes(ch, 1, tsNow)
-                var tsIndex by remember(ch?.stableKey) { mutableIntStateOf(-1) }
+                // Int.MIN_VALUE until the guide data is in: nothing is chosen then, so a fast OK can't
+                // start the list's first (oldest) programme by accident.
+                var tsIndex by remember(ch?.stableKey) { mutableIntStateOf(Int.MIN_VALUE) }
                 LaunchedEffect(tsProgrammes, ch?.stableKey) {
-                    if (tsIndex !in tsProgrammes.indices) tsIndex = app.tiviate.ui.guide.onAirIndex(tsProgrammes, tsNow)
+                    if (tsIndex == Int.MIN_VALUE || tsIndex !in tsProgrammes.indices) tsIndex = app.tiviate.ui.guide.onAirIndex(tsProgrammes, tsNow)
                 }
                 TimeshiftPanel(
                     channel = ch,
                     programmes = tsProgrammes,
                     now = tsNow,
-                    selected = tsIndex.coerceAtLeast(0),
+                    selected = if (tsIndex == Int.MIN_VALUE) -1 else tsIndex,
                     onMove = { tsIndex = it },
                     onPlay = { p ->
                         ch?.let { c ->
@@ -446,11 +492,27 @@ fun PlayerScreen() {
             }
             Overlay.Banner -> bannerChannel?.let {
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom, horizontalAlignment = Alignment.CenterHorizontally) {
-                    SeekBar(engine, Modifier.padding(horizontal = Tokens.SafeMargin), interactive = false)
+                    SeekBar(
+                        engine,
+                        Modifier.padding(horizontal = Tokens.SafeMargin),
+                        interactive = catchup != null,
+                        span = catchupSpan,
+                        focusRequester = barSeekFocus,
+                        onExit = { barSeek = false; vm.showBanner() },
+                    )
+                    // The archive plays with the info bar up: say how the bar is reached from the remote.
+                    if (catchup != null) {
+                        androidx.tv.material3.Text(
+                            if (barSeek) t("Left/Right move 10 seconds · Up/Down go back to the channel row") else t("OK moves to the seek bar"),
+                            style = androidx.compose.ui.text.TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize),
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp).testTag("seek_hint"),
+                        )
+                    }
                     ZapBanner(
                         it, it.epgRef?.let(vm.nowNext::get), playback, settings.showChannelNumbers, requestInfo = { ref -> vm.loadNowNext(listOf(ref)) },
                         source = playingFrom?.takeIf { pending == null }?.let { from -> tf("Playing from %s", from.playlist.name) }
                             ?: if (settings.showPlaylistAndGroup) listOfNotNull(playlist?.name, it.groupName).joinToString("  ·  ") else null,
+                        catchup = catchup,
                     )
                 }
             }
@@ -537,9 +599,10 @@ fun PlayerScreen() {
                     savedScroll = vm.optionsScroll,
                     onLeave = { vm.optionsScroll = it },
                     onUse = { vm.lastOptionTag = it },
-                    top = { SeekBar(engine, onUse = { lastInputAt = SystemClock.uptimeMillis() }) },
+                    top = { SeekBar(engine, onUse = { lastInputAt = SystemClock.uptimeMillis() }, span = catchupSpan) },
                     options = optionItems(subtitle).filter { it.tag !in settings.hiddenOptionCards }
                         .sortedBy { optionOrder(settings.optionCards, it.tag) },
+                    catchup = catchup,
                 )
             }
             is Overlay.Picker -> {
@@ -638,6 +701,26 @@ fun PlayerScreen() {
                         choices = AUDIO_SYNC_STEPS.map { ms -> Choice(audioSyncLabel(ms), ms == settings.audioOffsetMs) { save { it.copy(audioOffsetMs = ms) }; done() } },
                         tag = "audio_sync_dialog", onDismiss = { done() },
                     )
+                    PickerKind.SOURCES -> {
+                        val ch = current
+                        val sources = produceState<List<PlaylistChannel>?>(null, o, playback.channelKey) {
+                            value = ch?.let { vm.sources(it) }
+                        }
+                        when (val list = sources.value) {
+                            null -> done()
+                            else -> ChoiceDialog(
+                                title = t("Sources"),
+                                choices = list.mapIndexed { i, src ->
+                                    Choice(
+                                        tf("Link %d", i + 1),
+                                        playback.channelKey == src.channel.stableKey || playback.channelKey == "${src.channel.playlistId}:${src.channel.stableKey}",
+                                    ) { vm.playSource(src); done() }
+                                },
+                                empty = t("This channel has only one link."),
+                                tag = "sources_dialog", onDismiss = { done() },
+                            )
+                        }
+                    }
                     PickerKind.SLEEP -> ChoiceDialog(
                         title = t("Sleep timer"),
                         choices = listOf(Choice(t("Off"), sleepMinutes == null) { graph.player.setSleepTimer(null); done() }) +

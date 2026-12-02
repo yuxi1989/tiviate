@@ -43,24 +43,36 @@ fun ZapBanner(
     requestInfo: (String) -> Unit,
     modifier: Modifier = Modifier,
     source: String? = null,
+    /** The archived programme playing: the bar then describes it, not what is on the channel now. */
+    catchup: app.tiviate.player.PlayerController.CatchupPlay? = null,
 ) {
     LaunchedEffect(channel.epgRef) { channel.epgRef?.let(requestInfo) }
     val now = rememberNow()
+    // An archive plays: a deep blue keeps it apart from the plain black of live TV.
+    val barColor = if (catchup != null) Color(0xFF14243D) else Color.Black
     Box(
         modifier
             .fillMaxWidth()
             // Opaque: the programme guide stays readable whatever the picture behind it.
-            .background(Color.Black)
+            .background(barColor)
             .padding(start = Tokens.SafeMargin, end = Tokens.SafeMargin, top = 20.dp, bottom = 24.dp)
             .testTag("zap_banner"),
     ) {
-        ChannelInfo(channel, info, playback, showNumber, now, source)
+        ChannelInfo(channel, info, playback, showNumber, now, source, catchup)
     }
 }
 
 /** Logo, number and name, stream badges, programme on now with progress, next programme and the clock. */
 @Composable
-fun ChannelInfo(channel: ChannelEntity, info: NowNext?, playback: PlaybackState, showNumber: Boolean, now: Long, source: String? = null) {
+fun ChannelInfo(
+    channel: ChannelEntity,
+    info: NowNext?,
+    playback: PlaybackState,
+    showNumber: Boolean,
+    now: Long,
+    source: String? = null,
+    catchup: app.tiviate.player.PlayerController.CatchupPlay? = null,
+) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
         ChannelLogo(channel, 88.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -72,7 +84,16 @@ fun ChannelInfo(channel: ChannelEntity, info: NowNext?, playback: PlaybackState,
                 Badges(playback)
             }
             val current = info?.now
-            if (current != null) {
+            if (catchup != null) {
+                // The archive is what is playing: its own times and title, not the channel's "on now".
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(t("Catch-up"), style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.BodySize, fontWeight = FontWeight.SemiBold))
+                    Text("${formatTime(catchup.startMs)} – ${formatTime(catchup.stopMs)}", style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.BodySize))
+                    catchup.title?.let {
+                        Text(it, style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            } else if (current != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${formatTime(current.startMs)} – ${formatTime(current.stopMs)}", style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.BodySize))
                     Text(current.title, style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
