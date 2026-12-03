@@ -42,17 +42,17 @@ import app.tiviate.player.PlaybackEngine
  */
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoSurface(engine: PlaybackEngine, mode: DisplayMode, zoomPercent: Int, videoWidth: Int, videoHeight: Int, modifier: Modifier = Modifier, blackOnSwitch: Boolean = false, textureView: Boolean = false) {
+fun VideoSurface(engine: PlaybackEngine, mode: DisplayMode, zoomPercent: Int, videoWidth: Int, videoHeight: Int, modifier: Modifier = Modifier, blackOnSwitch: Boolean = false, textureView: Boolean = false, onFreeze: (Boolean) -> Unit = {}) {
     BoxWithConstraints(modifier.clipToBounds(), contentAlignment = Alignment.Center) {
         val frame = videoFrame(mode, zoomPercent, constraints.maxWidth, constraints.maxHeight, videoWidth, videoHeight)
         val size = with(LocalDensity.current) { DpSize(frame.width.toDp(), frame.height.toDp()) }
-        PlayerSurface(engine, Modifier.requiredSize(size), blackOnSwitch, textureView)
+        PlayerSurface(engine, Modifier.requiredSize(size), blackOnSwitch, textureView, onFreeze)
     }
 }
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwitch: Boolean, textureView: Boolean = false) {
+private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwitch: Boolean, textureView: Boolean = false, onFreeze: (Boolean) -> Unit = {}) {
     val playback by engine.state.collectAsStateWithLifecycle()
     val playerView = remember { mutableStateOf<PlayerView?>(null) }
     var frozen by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -60,24 +60,36 @@ private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwi
 
     // A channel switch clears the surface (decoder rebuild), which flashes black on a SurfaceView.
     // PixelCopy freezes the last picture into an overlay while the next channel loads — the
-    // continuity a TextureView has on its own, brought over to the smooth hardware path.
+    // continuity a TextureView has on its own, brought over to the smooth hardware path. The engine
+    // delays the new stream by a beat (SWITCH_GRACE_MS) so this copy still sees the old picture:
+    // copying after the decoder flush would capture the uninitialized (green) buffer instead.
     LaunchedEffect(playback.channelKey) {
         val before = shownKey
         shownKey = playback.channelKey
         if (before == null || playback.channelKey == null || before == playback.channelKey) return@LaunchedEffect
         if (blackOnSwitch || textureView) return@LaunchedEffect
+        if (android.os.Build.VERSION.SDK_INT < 26) return@LaunchedEffect // PixelCopy
         val sv = playerView.value?.videoSurfaceView as? android.view.SurfaceView ?: return@LaunchedEffect
         if (sv.width <= 0 || sv.height <= 0) return@LaunchedEffect
         val bmp = android.graphics.Bitmap.createBitmap(sv.width, sv.height, android.graphics.Bitmap.Config.ARGB_8888)
         PixelCopy.request(sv, bmp, PixelCopy.OnPixelCopyFinishedListener { r ->
-            if (r == PixelCopy.SUCCESS) frozen = bmp.asImageBitmap()
+            if (r == PixelCopy.SUCCESS) {
+                frozen = bmp.asImageBitmap()
+                onFreeze(true)
+            } else android.util.Log.d("TiviateZap", "freeze copy failed r=$r")
         }, android.os.Handler(Looper.getMainLooper()))
     }
     // The new channel renders (or fails): the freeze has served its purpose.
     LaunchedEffect(playback.isBuffering, playback.issue) {
         if (frozen == null) return@LaunchedEffect
-        if (playback.issue != null) { frozen = null }
-        else if (!playback.isBuffering) { kotlinx.coroutines.delay(350); frozen = null }
+        if (playback.issue != null) {
+            frozen = null
+            onFreeze(false)
+        } else if (!playback.isBuffering) {
+            kotlinx.coroutines.delay(350)
+            frozen = null
+            onFreeze(false)
+        }
     }
 
     Box(modifier) {

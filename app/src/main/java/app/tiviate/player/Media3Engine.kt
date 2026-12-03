@@ -151,6 +151,11 @@ class Media3Engine(
     private var boundView: PlayerView? = null
 
     private val retryRunnable = Runnable { startCurrent(keepPlace = true) }
+    // A channel switch waits this beat before touching the player, so the UI can copy the outgoing
+    // picture first (see VideoSurface): starting at once flushes the decoder before the copy runs,
+    // and the freeze would capture the uninitialized (green) buffer instead of the last frame.
+    private val startRunnable = Runnable { startCurrent() }
+    private val SWITCH_GRACE_MS = 150L
     private val reconnector: Reconnector = Reconnector(
         watchdog,
         schedule = { delay, issue ->
@@ -366,7 +371,8 @@ class Media3Engine(
         frameRateMeter.reset()
         if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f) // a film's speed never carries over
         _state.value = PlaybackState(channelKey = channelKey, isBuffering = true)
-        startCurrent()
+        main.removeCallbacks(startRunnable)
+        main.postDelayed(startRunnable, SWITCH_GRACE_MS)
     }
 
     /** A film keeps its place when reconnecting or resuming after a long pause. */
@@ -384,6 +390,7 @@ class Media3Engine(
         // (A reconnecting archive stays where it was too: starting over would replay what was seen.)
         startCount++
         main.removeCallbacks(retryRunnable)
+        main.removeCallbacks(startRunnable) // a direct start consumes any pending grace
         reconnector.onStarted()
         // A player-side client: same pool as the app's, plus the catch-up end tag (see SealCatchupInterceptor).
         val network = OkHttpDataSource.Factory(http.newBuilder().addInterceptor(SealCatchupInterceptor()).build())
@@ -570,6 +577,7 @@ class Media3Engine(
         // Callers may arrive from a background coroutine (e.g. after a playlist sync): the player only runs on its own thread.
         if (Looper.myLooper() != player.applicationLooper) { main.post { stop() }; return }
         main.removeCallbacks(retryRunnable)
+        main.removeCallbacks(startRunnable)
         request = null
         pausedAtMs = null
         handingOver = false
