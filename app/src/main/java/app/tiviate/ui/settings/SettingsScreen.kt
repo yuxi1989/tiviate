@@ -602,7 +602,7 @@ private fun PlaylistsSection() {
                 graph.appScope.launch { graph.playlists.syncAll() } // the change shows after a reload
             }
         }, tag = "setting_skip_hidden")
-        ToggleRow(t("Give a channel's repeats one number"), settings.oneNumberForRepeats, { scope.launch { graph.settings.update { it.copy(oneNumberForRepeats = !it.oneNumberForRepeats) } } }, tag = "setting_one_number_repeats")
+        CnToggleRow(t("Give a channel's repeats one number"), settings.oneNumberForRepeats, { scope.launch { graph.settings.update { it.copy(oneNumberForRepeats = !it.oneNumberForRepeats) } } }, tag = "setting_one_number_repeats")
         ToggleRow(t("Update a playlist when switching to it"), settings.updateOnSwitch, { scope.launch { graph.settings.update { it.copy(updateOnSwitch = !it.updateOnSwitch) } } }, tag = "setting_update_on_switch")
         Caption(t("Hidden groups are left out when a playlist loads, guide included: much faster with very big playlists. Showing a group again reloads the playlist."))
         // The same player model the Live screen uses: switching here plays the new playlist there.
@@ -927,9 +927,9 @@ private fun PlayerSection() {
         ToggleRow(t("Use TextureView for the video"), settings.videoTextureView, { update { it.copy(videoTextureView = !it.videoTextureView) } }, tag = "setting_texture_view")
         Caption(t("Keeps the last picture on screen while switching (some TVs turn green without it); may cost HDR or overlays on others."))
         ToggleRow(t("Play from another playlist when a channel can't play"), settings.failoverToOtherPlaylists, { update { it.copy(failoverToOtherPlaylists = !it.failoverToOtherPlaylists) } }, tag = "setting_failover")
-        ToggleRow(t("Play a channel's repeats as its sources"), settings.repeatsAsSources, { update { it.copy(repeatsAsSources = !it.repeatsAsSources) } }, tag = "setting_repeats_as_sources")
+        CnToggleRow(t("Play a channel's repeats as its sources"), settings.repeatsAsSources, { update { it.copy(repeatsAsSources = !it.repeatsAsSources) } }, tag = "setting_repeats_as_sources")
         Caption(t("Multi-source lists (one channel listed with several links) show one row; the player's Sources option picks a link."))
-        ToggleRow(t("Try the channel's other sources in the same list"), settings.failoverWithinPlaylist, { update { it.copy(failoverWithinPlaylist = !it.failoverWithinPlaylist) } }, tag = "setting_failover_siblings")
+        CnToggleRow(t("Try the channel's other sources in the same list"), settings.failoverWithinPlaylist, { update { it.copy(failoverWithinPlaylist = !it.failoverWithinPlaylist) } }, tag = "setting_failover_siblings")
         Caption(t("Multi-source lists (one channel listed with several links) play the next link when one fails."))
         ToggleRow(t("Always open channels in another player"), settings.alwaysExternalPlayer, { update { it.copy(alwaysExternalPlayer = !it.alwaysExternalPlayer) } }, tag = "setting_external")
         ToggleRow(t("Picture-in-picture when Home is pressed"), settings.pipOnHome, { update { it.copy(pipOnHome = !it.pipOnHome) } }, tag = "setting_pip_home")
@@ -1120,6 +1120,22 @@ private fun OtherSection() {
     }
 }
 
+/**
+ * cn: a toggle the personal build adds or defaults on (upstream doesn't have it, or has it off).
+ * The small "cn" chip keeps the personal settings distinguishable from the upstream ones.
+ */
+@Composable
+private fun CnToggleRow(label: String, checked: Boolean, onToggle: () -> Unit, tag: String? = null) {
+    Column {
+        ToggleRow(label, checked, onToggle, tag = tag)
+        androidx.tv.material3.Text(
+            "cn",
+            modifier = Modifier.padding(start = 18.dp, top = 2.dp).background(Tokens.Cyan.copy(alpha = 0.16f), Tokens.Shape).padding(horizontal = 7.dp, vertical = 1.dp),
+            style = androidx.compose.ui.text.TextStyle(color = Tokens.Cyan, fontSize = Tokens.CaptionSize, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+        )
+    }
+}
+
 @Composable
 private fun AboutSection() {
     SectionColumn {
@@ -1133,6 +1149,8 @@ private fun AboutSection() {
             )
         }
         Caption(t("A player for your own IPTV playlists. Tiviate doesn't provide any channels or content."))
+        // What this build adds on top of upstream, so the personal patches are visible, not hidden.
+        Caption("个人专属：左键打开时移面板 · 回看到段尾自动续播 · 标有 cn 的设置项默认开启")
         // Who made it.
         Row(
             Modifier.fillMaxWidth().background(Tokens.Surface, Tokens.Shape).padding(18.dp),
