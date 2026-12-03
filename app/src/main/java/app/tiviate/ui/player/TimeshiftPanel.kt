@@ -55,7 +55,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * One channel's programmes, opened with Right in the player: what aired (↺ when the provider keeps an
+ * One channel's programmes, opened with Left in the player: what aired (↺ when the provider keeps an
  * archive), what is on now and what is next. Up/Down choose, OK plays, Left or Back closes.
  */
 @Composable
@@ -135,7 +135,7 @@ fun TimeshiftPanel(
                 }
             }
             .focusable(),
-        contentAlignment = Alignment.CenterEnd,
+        contentAlignment = Alignment.CenterStart,
     ) {
         Column(
             Modifier
@@ -208,7 +208,7 @@ fun TimeshiftPanel(
                 }
             }
             Text(
-                t("OK watches it again · Left or Back closes"),
+                t("OK watches it again · Back closes"),
                 style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize),
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
             )

@@ -308,7 +308,7 @@ class PlayerViewModel(private val graph: AppGraph) : ViewModel() {
                     siblingCache = it
                     sourceCount.value = 1 + it.size
                 }
-                showToast(tf("Switched to link %d", currentLine()))
+                // No toast: the info bar's source badge says where the stream is coming from.
             }
         }
     }

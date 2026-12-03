@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 package app.tiviate.player
 
 import androidx.media3.ui.PlayerView
