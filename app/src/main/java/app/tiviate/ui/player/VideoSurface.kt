@@ -32,13 +32,13 @@ fun VideoSurface(engine: PlaybackEngine, mode: DisplayMode, zoomPercent: Int, vi
     BoxWithConstraints(modifier.clipToBounds(), contentAlignment = Alignment.Center) {
         val frame = videoFrame(mode, zoomPercent, constraints.maxWidth, constraints.maxHeight, videoWidth, videoHeight)
         val size = with(LocalDensity.current) { DpSize(frame.width.toDp(), frame.height.toDp()) }
-        PlayerSurface(engine, Modifier.requiredSize(size), blackOnSwitch, videoWidth, videoHeight, textureView)
+        PlayerSurface(engine, Modifier.requiredSize(size), blackOnSwitch, textureView)
     }
 }
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwitch: Boolean, videoWidth: Int = 0, videoHeight: Int = 0, textureView: Boolean = false) {
+private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwitch: Boolean, textureView: Boolean = false) {
     // The view type is part of the factory: toggling the setting rebuilds the one surface (a rare, deliberate change).
     androidx.compose.runtime.key(textureView) {
     AndroidView(
@@ -57,14 +57,9 @@ private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwi
         },
         update = {
             it.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
-            // Buffers at the stream's own size: resizing (guide ⇄ fullscreen) is then done by the display
-            // hardware, without the decoder having to follow every step. Only when the size really changed:
-            // setFixedSize rebuilds the surface buffer, and a rebuilt buffer is a visible hitch when switching channels.
-            val holder = (it.videoSurfaceView as? android.view.SurfaceView)?.holder
-            if (holder != null && videoWidth > 0 && videoHeight > 0) {
-                val frame = holder.surfaceFrame
-                if (frame.width() != videoWidth || frame.height() != videoHeight) holder.setFixedSize(videoWidth, videoHeight)
-            }
+            // The surface buffer follows the view's size, never the stream's: setFixedSize rebuilds the
+            // buffer, and an uninitialized buffer shows a green frame on channel switches (e.g. Mi TV).
+            // The display hardware scales the stream into the buffer, so 1080p/4K both stay smooth.
             // Keep the last picture while the next channel loads, unless "black screen while switching" is on.
             it.setKeepContentOnPlayerReset(!blackOnSwitch)
             // Subtitles follow the TV's caption style (Settings → Accessibility → Captions).
