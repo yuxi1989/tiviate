@@ -634,9 +634,6 @@ fun PlayerScreen() {
                     playback = playback,
                     showNumber = settings.showChannelNumbers,
                     requestInfo = { ref -> vm.loadNowNext(listOf(ref)) },
-                    focusTag = vm.lastOptionTag,
-                    savedScroll = vm.optionsScroll,
-                    onLeave = { vm.optionsScroll = it },
                     onUse = { vm.lastOptionTag = it },
                     top = { SeekBar(engine, onUse = { lastInputAt = SystemClock.uptimeMillis() }, span = catchup?.let { it.startMs to it.stopMs }) },
                     options = optionItems(subtitle).filter { it.tag !in settings.hiddenOptionCards }

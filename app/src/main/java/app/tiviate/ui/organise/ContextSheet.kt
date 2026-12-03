@@ -202,7 +202,6 @@ fun ChannelSheet(
         null -> Unit
     }
 
-    val bottomSheet = app.tiviate.ui.components.usesBottomSheets()
     // A kids profile: nothing that changes the list for everyone (Settings asks for the PIN).
     val kids by graph.profiles.kidsOn.collectAsState(initial = false)
     val rows = buildList<SheetItem> {

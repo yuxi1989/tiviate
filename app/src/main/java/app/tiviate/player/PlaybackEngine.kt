@@ -87,3 +87,4 @@ interface PlaybackEngine {
     /** Films' Speed button (Settings → Playback); every new stream starts at normal speed. */
     fun setSpeed(speed: Float)
     val speed: Float
+}
