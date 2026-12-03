@@ -318,7 +318,7 @@ fun PlayerScreen() {
                     !down -> Unit
                     overlay == Overlay.Banner && vm.canPeek -> vm.peek(forward = false)
                     // The channel list first; Left again opens the categories.
-                    else -> openPanel(categories = false)
+                    else -> vm.open(Overlay.Timeshift)
                 }
                 return true
             }
@@ -500,6 +500,38 @@ fun PlayerScreen() {
         val bannerChannel = pending ?: current
         when (val o = overlay) {
             Overlay.None -> Unit
+            // Left: this channel's own programmes, ready to be watched again.
+            Overlay.Timeshift -> {
+                val ch = current
+                val tsNow = app.tiviate.ui.components.rememberNow()
+                val tsProgrammes = app.tiviate.ui.guide.rememberChannelProgrammes(ch, 1, tsNow)
+                // Int.MIN_VALUE until the guide data is in: nothing is chosen then, so a fast OK can't
+                // start the list's first (oldest) programme by accident.
+                var tsIndex by remember(ch?.stableKey) { mutableIntStateOf(Int.MIN_VALUE) }
+                LaunchedEffect(tsProgrammes, ch?.stableKey) {
+                    if (tsIndex == Int.MIN_VALUE || tsIndex !in tsProgrammes.indices) tsIndex = app.tiviate.ui.guide.onAirIndex(tsProgrammes, tsNow)
+                }
+                TimeshiftPanel(
+                    channel = ch,
+                    programmes = tsProgrammes,
+                    now = tsNow,
+                    selected = if (tsIndex == Int.MIN_VALUE) -1 else tsIndex,
+                    onMove = { tsIndex = it },
+                    onPlay = { p ->
+                        ch?.let { c ->
+                            when {
+                                p.stopMs <= tsNow && app.tiviate.core.catchup.Catchup.available(c.catchupType, c.catchupSource, c.catchupDays, p.startMs, p.stopMs, tsNow) -> {
+                                    graph.player.playCatchup(c, playlist, p.title, p.startMs, p.stopMs)
+                                    vm.close()
+                                }
+                                p.startMs <= tsNow -> { vm.close(); vm.tune(c) }
+                                else -> vm.showToast(t("This programme hasn't started yet"))
+                            }
+                        }
+                    },
+                    onClose = { vm.close() },
+                )
+            }
             Overlay.Banner -> bannerChannel?.let {
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom, horizontalAlignment = Alignment.CenterHorizontally) {
                     ZapBanner(
