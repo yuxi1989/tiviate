@@ -506,13 +506,21 @@ fun PlayerScreen() {
                 val ch = current
                 val tsNow = app.tiviate.ui.components.rememberNow()
                 val tsProgrammes = app.tiviate.ui.guide.rememberChannelProgrammes(ch, 1, tsNow)
+                // The panel appears once its programmes are in (like the channel list: no empty
+                // frame flashing first). A channel without guide data would wait forever, so a
+                // short beat reveals it with its empty state anyway.
+                var tsShown by remember(ch?.stableKey) { mutableStateOf(false) }
+                LaunchedEffect(tsProgrammes.isNotEmpty(), ch?.stableKey) {
+                    if (tsProgrammes.isNotEmpty()) tsShown = true
+                    else { kotlinx.coroutines.delay(400); tsShown = true }
+                }
                 // Int.MIN_VALUE until the guide data is in: nothing is chosen then, so a fast OK can't
                 // start the list's first (oldest) programme by accident.
                 var tsIndex by remember(ch?.stableKey) { mutableIntStateOf(Int.MIN_VALUE) }
                 LaunchedEffect(tsProgrammes, ch?.stableKey) {
                     if (tsIndex == Int.MIN_VALUE || tsIndex !in tsProgrammes.indices) tsIndex = app.tiviate.ui.guide.onAirIndex(tsProgrammes, tsNow)
                 }
-                TimeshiftPanel(
+                if (tsShown) TimeshiftPanel(
                     channel = ch,
                     programmes = tsProgrammes,
                     now = tsNow,
