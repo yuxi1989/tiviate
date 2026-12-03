@@ -47,7 +47,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -72,8 +71,8 @@ data class OptionItem(val tag: String, val title: String, val value: String?, va
 
 /**
  * Fullscreen options (Down, Menu or long-press OK): what's on now, then a row of cards for the
- * picture and sound choices. Focus starts on [focusTag] — the card used last, so a picker that
- * closes hands focus back to the card that opened it.
+ * picture and sound choices. Focus always starts on the first card, so opening the panel
+ * returns to the default focus position.
  */
 @Composable
 fun OptionsPanel(
@@ -83,12 +82,8 @@ fun OptionsPanel(
     showNumber: Boolean,
     requestInfo: (String) -> Unit,
     options: List<OptionItem>,
-    focusTag: String,
     /** Shown between the channel details and the tiles (the seek bar). */
     top: @Composable () -> Unit = {},
-    /** Where the row was scrolled when the panel last closed (first card, offset), so it reopens unmoved. */
-    savedScroll: Pair<Int, Int>? = null,
-    onLeave: (scroll: Pair<Int, Int>) -> Unit = {},
     /** A card was used (before its own action). */
     onUse: (tag: String) -> Unit = {},
     /** The archived programme playing: the details then describe it, not the channel's "on now". */
@@ -96,11 +91,9 @@ fun OptionsPanel(
 ) {
     val now = rememberNow()
     val focus = remember { FocusRequester() }
-    val start = options.indexOfFirst { it.tag == focusTag }.coerceAtLeast(0)
-    // Back from a picker: the row as it was (only if the focused card is still in that view).
-    val saved = savedScroll?.takeIf { start - it.first in 0..9 }
-    val rowState = rememberLazyListState(saved?.first ?: (start - 2).coerceAtLeast(0), saved?.second ?: 0)
-    DisposableEffect(Unit) { onDispose { onLeave(rowState.firstVisibleItemIndex to rowState.firstVisibleItemScrollOffset) } }
+    // The first card: every open lands on the default focus position, with the row scrolled to its start.
+    val start = 0
+    val rowState = rememberLazyListState(0)
     LaunchedEffect(channel?.epgRef) { channel?.epgRef?.let(requestInfo) }
     LaunchedEffect(Unit) { focusSoon(focus) }
     Box(
