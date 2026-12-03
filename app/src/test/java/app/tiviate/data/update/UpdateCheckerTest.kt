@@ -23,6 +23,17 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun cnTagsCompareAsUpstreamVersionPlusForkSequence() {
+        // The fork's releases are tagged x.y.z-cn.n; a newer fork sequence of the same upstream version counts.
+        assertTrue(UpdateChecker.isNewer("0.7.2-cn.2", "0.7.2-cn"))
+        assertTrue(UpdateChecker.isNewer("0.7.2-cn.3", "0.7.2-cn.2"))
+        assertTrue("a newer upstream version counts too", UpdateChecker.isNewer("0.7.3-cn.1", "0.7.2-cn.9"))
+        assertFalse(UpdateChecker.isNewer("0.7.2-cn.2", "0.7.2-cn.2"))
+        assertFalse(UpdateChecker.isNewer("0.7.2-cn", "0.7.2-cn.2"))
+        assertFalse(UpdateChecker.isNewer("0.7.1-cn.9", "0.7.2-cn"))
+    }
+
+    @Test
     fun readsTheApkFromTheLatestRelease() {
         val json = """
             {"tag_name":"v0.2.0","name":"Tiviate 0.2.0","body":"What's new\n- Backup","draft":false,"prerelease":false,
