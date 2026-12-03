@@ -6,6 +6,20 @@ import android.view.WindowManager
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import android.view.PixelCopy
+import android.os.Looper
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.ui.Alignment
@@ -39,10 +53,38 @@ fun VideoSurface(engine: PlaybackEngine, mode: DisplayMode, zoomPercent: Int, vi
 @OptIn(UnstableApi::class)
 @Composable
 private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwitch: Boolean, textureView: Boolean = false) {
+    val playback by engine.state.collectAsStateWithLifecycle()
+    val playerView = remember { mutableStateOf<PlayerView?>(null) }
+    var frozen by remember { mutableStateOf<ImageBitmap?>(null) }
+    var shownKey by remember { mutableStateOf<String?>(null) }
+
+    // A channel switch clears the surface (decoder rebuild), which flashes black on a SurfaceView.
+    // PixelCopy freezes the last picture into an overlay while the next channel loads — the
+    // continuity a TextureView has on its own, brought over to the smooth hardware path.
+    LaunchedEffect(playback.channelKey) {
+        val before = shownKey
+        shownKey = playback.channelKey
+        if (before == null || playback.channelKey == null || before == playback.channelKey) return@LaunchedEffect
+        if (blackOnSwitch || textureView) return@LaunchedEffect
+        val sv = playerView.value?.videoSurfaceView as? android.view.SurfaceView ?: return@LaunchedEffect
+        if (sv.width <= 0 || sv.height <= 0) return@LaunchedEffect
+        val bmp = android.graphics.Bitmap.createBitmap(sv.width, sv.height, android.graphics.Bitmap.Config.ARGB_8888)
+        PixelCopy.request(sv, bmp, PixelCopy.OnPixelCopyFinishedListener { r ->
+            if (r == PixelCopy.SUCCESS) frozen = bmp.asImageBitmap()
+        }, android.os.Handler(Looper.getMainLooper()))
+    }
+    // The new channel renders (or fails): the freeze has served its purpose.
+    LaunchedEffect(playback.isBuffering, playback.issue) {
+        if (frozen == null) return@LaunchedEffect
+        if (playback.issue != null) { frozen = null }
+        else if (!playback.isBuffering) { kotlinx.coroutines.delay(350); frozen = null }
+    }
+
+    Box(modifier) {
     // The view type is part of the factory: toggling the setting rebuilds the one surface (a rare, deliberate change).
     androidx.compose.runtime.key(textureView) {
     AndroidView(
-        modifier = modifier,
+        modifier = Modifier.fillMaxSize(),
         factory = { context ->
             (if (textureView) android.view.LayoutInflater.from(context)
                 .inflate(app.tiviate.R.layout.player_view_texture, null) as PlayerView
@@ -53,6 +95,7 @@ private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwi
                 setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 isFocusable = false
                 engine.bindView(this)
+                playerView.value = this
             }
         },
         update = {
@@ -69,6 +112,8 @@ private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwi
         // Detach from the shared player when this view goes away (guide ⇄ fullscreen hand-over).
         onRelease = { it.player = null },
     )
+    }
+    frozen?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
     }
 }
 
