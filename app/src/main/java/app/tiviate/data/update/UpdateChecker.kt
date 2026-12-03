@@ -21,7 +21,8 @@ data class Release(val version: String, val apkUrl: String, val apkSize: Long, v
  * its APK and hands it to the system installer. Nothing else is sent — just one request to GitHub.
  */
 object UpdateChecker {
-    const val LATEST_URL = "https://api.github.com/repos/Amitk2108/tiviate/releases/latest"
+    // cn fork: updates come from the fork's releases, not upstream's.
+    const val LATEST_URL = "https://api.github.com/repos/yuxi1989/tiviate/releases/latest"
     private const val DAY_MS = 24 * 3_600_000L
 
     /** True when [remote] is a plain release (x.y.z) newer than [current]. Pre-releases are never offered. */
@@ -38,8 +39,13 @@ object UpdateChecker {
 
     private fun parts(v: String): List<Int>? {
         val clean = v.trim().removePrefix("v").removePrefix("V")
-        if (clean.isEmpty() || !clean.all { it.isDigit() || it == '.' }) return null
-        return clean.split('.').map { it.toIntOrNull() ?: return null }
+        if (clean.isEmpty()) return null
+        // The fork's tags carry a "-cn.n" suffix: the upstream version plus the fork's own sequence
+        // (a bare "-cn" counts as 0, so "0.7.2-cn" < "0.7.2-cn.2"). Everything else stays as before.
+        val cn = Regex("""-cn\.?(\d+)?$""").find(clean)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val base = clean.substringBefore("-cn").removeSuffix("-")
+        if (base.isEmpty() || !base.all { it.isDigit() || it == '.' }) return null
+        return base.split('.').map { it.toIntOrNull() ?: return null } + cn
     }
 
     fun dueForCheck(enabled: Boolean, lastCheckAt: Long, nowMs: Long): Boolean = enabled && nowMs - lastCheckAt >= DAY_MS
