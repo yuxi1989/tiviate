@@ -151,11 +151,14 @@ class Media3Engine(
     private var boundView: PlayerView? = null
 
     private val retryRunnable = Runnable { startCurrent(keepPlace = true) }
-    // A channel switch waits this beat before touching the player, so the UI can copy the outgoing
-    // picture first (see VideoSurface): starting at once flushes the decoder before the copy runs,
-    // and the freeze would capture the uninitialized (green) buffer instead of the last frame.
+    // A channel switch waits for the UI to point the player at the other surface (see VideoSurface
+    // SurfaceHolder) before the new stream is allowed to start: the retired surface keeps the last
+    // picture, and the live one is hidden until its first frame, so the decoder's warm-up (green)
+    // buffers never reach the screen. The timeout only covers a switch where the UI never reports
+    // in (e.g. the screen is gone).
     private val startRunnable = Runnable { startCurrent() }
-    private val SWITCH_GRACE_MS = 150L
+    private var pendingStart = false
+    private val SWITCH_GRACE_MS = 400L
     private val reconnector: Reconnector = Reconnector(
         watchdog,
         schedule = { delay, issue ->
@@ -358,6 +361,9 @@ class Media3Engine(
         alternatives: List<String>, subtitle: ExternalSubtitle?, quick: Boolean,
     ) {
         main.removeCallbacks(retryRunnable)
+        // Was something playing? Then the switch must wait for the UI to hand the player its new
+        // surface first (see pendingStart). Starting from idle (first tune, fail-over) can go at once.
+        val hadPicture = request != null && player.playbackState != Player.STATE_IDLE
         request = Request(
             workingUrl[channelKey]?.takeIf { StreamFallback.otherFormat(it) == url } ?: url, headers, userAgent, channelKey,
             originalUrl = url, startAtMs = startAtMs, drm = drm, manifestMime = manifestMime, alternatives = alternatives, subtitle = subtitle,
@@ -371,8 +377,20 @@ class Media3Engine(
         frameRateMeter.reset()
         if (player.playbackParameters.speed != 1f) player.setPlaybackSpeed(1f) // a film's speed never carries over
         _state.value = PlaybackState(channelKey = channelKey, isBuffering = true)
+        if (hadPicture) {
+            pendingStart = true
+            main.removeCallbacks(startRunnable)
+            main.postDelayed(startRunnable, SWITCH_GRACE_MS)
+        } else startCurrent()
+    }
+
+    /** The UI has pointed the player at the switch's new surface: the new stream may start now. */
+    override fun surfaceReady() {
+        if (Looper.myLooper() != player.applicationLooper) { main.post { surfaceReady() }; return }
+        if (!pendingStart) return
+        pendingStart = false
         main.removeCallbacks(startRunnable)
-        main.postDelayed(startRunnable, SWITCH_GRACE_MS)
+        if (request != null) startCurrent()
     }
 
     /** A film keeps its place when reconnecting or resuming after a long pause. */
@@ -390,7 +408,8 @@ class Media3Engine(
         // (A reconnecting archive stays where it was too: starting over would replay what was seen.)
         startCount++
         main.removeCallbacks(retryRunnable)
-        main.removeCallbacks(startRunnable) // a direct start consumes any pending grace
+        main.removeCallbacks(startRunnable)
+        pendingStart = false
         reconnector.onStarted()
         // A player-side client: same pool as the app's, plus the catch-up end tag (see SealCatchupInterceptor).
         val network = OkHttpDataSource.Factory(http.newBuilder().addInterceptor(SealCatchupInterceptor()).build())
@@ -578,6 +597,7 @@ class Media3Engine(
         if (Looper.myLooper() != player.applicationLooper) { main.post { stop() }; return }
         main.removeCallbacks(retryRunnable)
         main.removeCallbacks(startRunnable)
+        pendingStart = false
         request = null
         pausedAtMs = null
         handingOver = false

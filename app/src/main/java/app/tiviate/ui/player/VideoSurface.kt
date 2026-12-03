@@ -8,27 +8,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import android.view.PixelCopy
-import android.os.Looper
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.requiredSize
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.DpSize
 import app.tiviate.data.DisplayMode
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -37,8 +32,9 @@ import app.tiviate.player.PlaybackEngine
 
 /**
  * The video. A SurfaceView (PlayerView's default) is composited by the display hardware, which is
- * the smoothest path on TV chips. The last frame stays visible while switching channels.
- * Display mode and zoom size the view itself (see [videoFrame]); the video is stretched into it.
+ * the smoothest path on TV chips. Switching channels keeps the last picture on screen (see
+ * [PlayerSurface]). Display mode and zoom size the view itself (see [videoFrame]); the video is
+ * stretched into it.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -52,51 +48,97 @@ fun VideoSurface(engine: PlaybackEngine, mode: DisplayMode, zoomPercent: Int, vi
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwitch: Boolean, textureView: Boolean = false, onFreeze: (Boolean) -> Unit = {}) {
+private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwitch: Boolean, textureView: Boolean, onFreeze: (Boolean) -> Unit) {
     val playback by engine.state.collectAsStateWithLifecycle()
-    val playerView = remember { mutableStateOf<PlayerView?>(null) }
-    var frozen by remember { mutableStateOf<ImageBitmap?>(null) }
-    var shownKey by remember { mutableStateOf<String?>(null) }
 
-    // A channel switch clears the surface (decoder rebuild), which flashes black on a SurfaceView.
-    // PixelCopy freezes the last picture into an overlay while the next channel loads — the
-    // continuity a TextureView has on its own, brought over to the smooth hardware path. The engine
-    // delays the new stream by a beat (SWITCH_GRACE_MS) so this copy still sees the old picture:
-    // copying after the decoder flush would capture the uninitialized (green) buffer instead.
-    LaunchedEffect(playback.channelKey) {
-        val before = shownKey
-        shownKey = playback.channelKey
-        if (before == null || playback.channelKey == null || before == playback.channelKey) return@LaunchedEffect
-        if (blackOnSwitch || textureView) return@LaunchedEffect
-        if (android.os.Build.VERSION.SDK_INT < 26) return@LaunchedEffect // PixelCopy
-        val sv = playerView.value?.videoSurfaceView as? android.view.SurfaceView ?: return@LaunchedEffect
-        if (sv.width <= 0 || sv.height <= 0) return@LaunchedEffect
-        val bmp = android.graphics.Bitmap.createBitmap(sv.width, sv.height, android.graphics.Bitmap.Config.ARGB_8888)
-        PixelCopy.request(sv, bmp, PixelCopy.OnPixelCopyFinishedListener { r ->
-            if (r == PixelCopy.SUCCESS) {
-                frozen = bmp.asImageBitmap()
-                onFreeze(true)
-            } else android.util.Log.d("TiviateZap", "freeze copy failed r=$r")
-        }, android.os.Handler(Looper.getMainLooper()))
+    if (blackOnSwitch || textureView) {
+        // The simple path: one surface, rebuilt when the render type changes. A TextureView keeps
+        // its last picture across a switch by itself; a black switch asks for the flash anyway.
+        key(textureView) {
+            PlayerViewHost(engine, textureView, Modifier.fillMaxSize())
+        }
+        // Release the engine's hold on the switch (the surface is already in place).
+        LaunchedEffect(playback.channelKey) { engine.surfaceReady() }
+        return
     }
-    // The new channel renders (or fails): the freeze has served its purpose.
-    LaunchedEffect(playback.isBuffering, playback.issue) {
-        if (frozen == null) return@LaunchedEffect
-        if (playback.issue != null) {
-            frozen = null
-            onFreeze(false)
-        } else if (!playback.isBuffering) {
-            kotlinx.coroutines.delay(350)
-            frozen = null
-            onFreeze(false)
+
+    // Two holders alternate. A switch activates the other holder (hidden until its first frame),
+    // and the decoder writes the new stream there — its warm-up (uninitialized green/black
+    // buffers) never reaches the screen. The retired holder's surface is never written again, so
+    // its last picture stays on screen: the continuity a TextureView has, on the hardware path.
+    // (A PixelCopy snapshot can't do this: the compositor copies whenever it likes, on this kind
+    // of device usually after the decoder flush, freezing the green buffer instead.)
+    var holder by remember { mutableStateOf(0) }
+    var shownKey by remember { mutableStateOf<String?>(null) }
+    var waiting by remember { mutableStateOf(false) }
+
+    LaunchedEffect(playback.channelKey) {
+        val k = playback.channelKey ?: return@LaunchedEffect
+        if (k == shownKey) return@LaunchedEffect
+        if (shownKey != null) {
+            holder = 1 - holder
+            waiting = true
+            onFreeze(true)
+        }
+        shownKey = k
+    }
+    // The new channel drew (or failed): show it, retire the old surface.
+    LaunchedEffect(playback.firstFrame, playback.issue, shownKey) {
+        if (!waiting) return@LaunchedEffect
+        when {
+            playback.issue != null -> { waiting = false; onFreeze(false) }
+            playback.firstFrame -> { kotlinx.coroutines.delay(300); waiting = false; onFreeze(false) }
         }
     }
 
     Box(modifier) {
-    // The view type is part of the factory: toggling the setting rebuilds the one surface (a rare, deliberate change).
-    androidx.compose.runtime.key(textureView) {
+        SurfaceHolder(engine, live = holder == 0, waiting = waiting, Modifier.fillMaxSize())
+        SurfaceHolder(engine, live = holder == 1, waiting = waiting, Modifier.fillMaxSize())
+    }
+}
+
+/**
+ * One slot of the two-surface rotation. Once its view exists it is kept for good: while dormant it
+ * just shows its last frame (or is hidden, retired). A live holder stays invisible until its first
+ * frame — that is what keeps the decoder warm-up off the screen.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+private fun SurfaceHolder(engine: PlaybackEngine, live: Boolean, waiting: Boolean, modifier: Modifier) {
+    var created by remember { mutableStateOf(false) }
+    if (created || live) {
+        AndroidView(
+            modifier = modifier,
+            factory = { context ->
+                PlayerView(context).apply {
+                    useController = false
+                    setKeepContentOnPlayerReset(true)
+                    setShutterBackgroundColor(Color.BLACK)
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    isFocusable = false
+                    engine.bindView(this)
+                }.also { created = true }
+            },
+            update = {
+                it.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
+                it.setKeepContentOnPlayerReset(true)
+                // Subtitles follow the TV's caption style (Settings → Accessibility → Captions).
+                it.subtitleView?.setUserDefaultStyle()
+                it.subtitleView?.setUserDefaultTextSize()
+                // live+waiting: new surface, hidden until its first frame. dormant+switching: the
+                // retired surface still shows the last picture. live+drawing: on screen. dormant+done: hidden.
+                it.visibility = if (live == waiting) android.view.View.INVISIBLE else android.view.View.VISIBLE
+                if (live) engine.surfaceReady() // the player's surface points here: the new stream may start
+            },
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun PlayerViewHost(engine: PlaybackEngine, textureView: Boolean, modifier: Modifier) {
     AndroidView(
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier,
         factory = { context ->
             (if (textureView) android.view.LayoutInflater.from(context)
                 .inflate(app.tiviate.R.layout.player_view_texture, null) as PlayerView
@@ -107,26 +149,19 @@ private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwi
                 setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 isFocusable = false
                 engine.bindView(this)
-                playerView.value = this
             }
         },
         update = {
             it.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
             // The surface buffer follows the view's size, never the stream's: setFixedSize rebuilds the
             // buffer, and an uninitialized buffer shows a green frame on channel switches (e.g. Mi TV).
-            // The display hardware scales the stream into the buffer, so 1080p/4K both stay smooth.
-            // Keep the last picture while the next channel loads, unless "black screen while switching" is on.
-            it.setKeepContentOnPlayerReset(!blackOnSwitch)
-            // Subtitles follow the TV's caption style (Settings → Accessibility → Captions).
+            it.setKeepContentOnPlayerReset(true)
             it.subtitleView?.setUserDefaultStyle()
             it.subtitleView?.setUserDefaultTextSize()
         },
         // Detach from the shared player when this view goes away (guide ⇄ fullscreen hand-over).
         onRelease = { it.player = null },
     )
-    }
-    frozen?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
-    }
 }
 
 /**

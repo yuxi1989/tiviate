@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 package app.tiviate.player
 
 import androidx.media3.ui.PlayerView
@@ -64,6 +65,8 @@ interface PlaybackEngine {
         /** A stand-in link from another playlist: no reconnects until it has played once. */
         quick: Boolean = false,
     )
+    /** The UI has pointed the player at the switch's new surface: the new stream may start there. */
+    fun surfaceReady() {}
     fun togglePause()
     fun retryNow()
     fun stop()
@@ -85,4 +88,3 @@ interface PlaybackEngine {
     /** Films' Speed button (Settings → Playback); every new stream starts at normal speed. */
     fun setSpeed(speed: Float)
     val speed: Float
-}
