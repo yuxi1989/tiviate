@@ -140,7 +140,7 @@ data class AppSettings(
     /** Channels of hidden groups aren't loaded at all (no guide either): for very big playlists. */
     val skipHiddenGroups: Boolean = false,
     /** A channel listed several times (multi-source) keeps one number when the list has no tvg-chno. */
-    val oneNumberForRepeats: Boolean = false,
+    val oneNumberForRepeats: Boolean = true,
     /** Movies & Series: when an episode ends, the next one plays. */
     val autoNextEpisode: Boolean = true,
     /** The viewer's own keys for online extras (Settings → API keys); null = not used. */
@@ -266,7 +266,7 @@ data class AppSettings(
     /** A channel that can't play first tries the same channel's other streams inside its own playlist (multi-source lists). */
     val failoverWithinPlaylist: Boolean = true,
     /** A channel listed several times (multi-source lists) plays as one row, with its repeats as its sources. */
-    val repeatsAsSources: Boolean = false,
+    val repeatsAsSources: Boolean = true,
     // --- Sports
     /** Scores and fixtures from ESPN (Settings → Sports); off = nothing is asked of it. */
     val sportsScores: Boolean = false,
