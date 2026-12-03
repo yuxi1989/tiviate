@@ -86,8 +86,15 @@ private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwi
     LaunchedEffect(playback.firstFrame, playback.issue, shownKey) {
         if (!waiting) return@LaunchedEffect
         when {
-            playback.issue != null -> { waiting = false; onFreeze(false) }
-            playback.firstFrame -> { kotlinx.coroutines.delay(300); waiting = false; onFreeze(false) }
+            playback.issue != null -> { waiting = false; onFreeze(false); android.util.Log.d("TiviateZap", "reveal (issue) " + shownKey) }
+            playback.firstFrame -> {
+                kotlinx.coroutines.delay(300)
+                waiting = false
+                onFreeze(false)
+                android.util.Log.d("TiviateZap", "reveal " + shownKey)
+            }
+            // Safety: never let a switch hide the picture for good (e.g. no first-frame callback).
+            else -> { kotlinx.coroutines.delay(6_000); waiting = false; onFreeze(false); android.util.Log.d("TiviateZap", "reveal (timeout) " + shownKey) }
         }
     }
 
@@ -127,7 +134,13 @@ private fun SurfaceHolder(engine: PlaybackEngine, live: Boolean, waiting: Boolea
                 it.subtitleView?.setUserDefaultTextSize()
                 // live+waiting: new surface, hidden until its first frame. dormant+switching: the
                 // retired surface still shows the last picture. live+drawing: on screen. dormant+done: hidden.
-                it.visibility = if (live == waiting) android.view.View.INVISIBLE else android.view.View.VISIBLE
+                // Hiding uses alpha, not visibility: INVISIBLE destroys the SurfaceView's surface —
+                // the decoder would have nothing to render into (black picture, audio keeps going).
+                // Alpha (API 26+) only fades the layer; the surface stays alive and keeps drawing.
+                val hide = live == waiting
+                val sv = it.videoSurfaceView as? android.view.SurfaceView
+                if (sv != null && android.os.Build.VERSION.SDK_INT >= 26) sv.setAlpha(if (hide) 0f else 1f)
+                else it.visibility = if (hide) android.view.View.INVISIBLE else android.view.View.VISIBLE
                 if (live) engine.surfaceReady() // the player's surface points here: the new stream may start
             },
         )
