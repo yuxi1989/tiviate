@@ -27,6 +27,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import app.tiviate.player.PlaybackEngine
 import app.tiviate.player.PlaybackStats
 import app.tiviate.ui.components.FocusSurface
@@ -101,6 +102,46 @@ private fun ChoiceRow(label: String, selected: Boolean, modifier: Modifier, onCl
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(label, modifier = Modifier.weight(1f), style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize))
             if (selected) Text("✓", style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.HeadingSize, fontWeight = FontWeight.Bold))
+        }
+    }
+}
+
+/** One row in [SourcesDialog]: OK plays the link, long-OK (when present) disables or restores it. */
+data class SourceRow(val label: String, val selected: Boolean, val onClick: () -> Unit, val onLongClick: (() -> Unit)? = null)
+
+/** The channel's links (its own, then repeats): OK plays, long-OK disables a faulty line. */
+@Composable
+fun SourcesDialog(title: String, rows: List<SourceRow>, onDismiss: (() -> Unit)? = null, tag: String = "sources_dialog") {
+    val first = remember { FocusRequester() }
+    val start = rows.indexOfFirst { it.selected }.coerceAtLeast(0)
+    LaunchedEffect(Unit) { focusSoon(first) }
+    val body: @Composable (Modifier) -> Unit = { listModifier ->
+        Text(title, style = TextStyle(color = Tokens.Text, fontSize = Tokens.HeadingSize, fontWeight = FontWeight.SemiBold))
+        LazyColumn(listModifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            itemsIndexed(rows, key = { i, _ -> i }) { i, r ->
+                FocusSurface(
+                    onClick = r.onClick,
+                    onLongClick = r.onLongClick,
+                    modifier = (if (i == start) Modifier.focusRequester(first) else Modifier).fillMaxWidth().testTag("source_$i"),
+                    scale = 1.02f,
+                ) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(r.label, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize))
+                        if (r.selected) Text("\u2713", style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.HeadingSize, fontWeight = FontWeight.Bold))
+                    }
+                }
+            }
+        }
+    }
+    if (app.tiviate.ui.components.usesBottomSheets()) {
+        app.tiviate.ui.components.BottomSheet(onDismiss, tag) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) { body(Modifier.weight(1f, fill = false)) }
+        }
+        return
+    }
+    Box(Modifier.fillMaxSize().background(Tokens.ScrimSoft).testTag(tag), contentAlignment = Alignment.Center) {
+        Column(Modifier.width(560.dp).background(Tokens.Surface, Tokens.Shape).padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            body(Modifier.heightIn(max = 420.dp))
         }
     }
 }

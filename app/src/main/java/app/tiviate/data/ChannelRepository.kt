@@ -80,6 +80,9 @@ data class ProgrammeHit(val programme: ProgrammeEntity, val channel: ChannelEnti
 /** A channel row with the playlist it belongs to. */
 data class PlaylistChannel(val channel: ChannelEntity, val playlist: PlaylistEntity)
 
+/** The settings key that disables this source (a faulty line hidden by hand). */
+val PlaylistChannel.hiddenKey: String get() = "${channel.playlistId}:${channel.stableKey}"
+
 /** A guide channel offered by "Assign guide". */
 data class GuideChoice(val ref: String, val name: String, val xmltvId: String, val sourceName: String)
 data class SearchResult(

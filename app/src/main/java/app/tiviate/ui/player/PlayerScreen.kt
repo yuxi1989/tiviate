@@ -49,6 +49,7 @@ import app.tiviate.data.AppSettings
 import app.tiviate.data.Category
 import app.tiviate.data.DisplayMode
 import app.tiviate.data.PlaylistChannel
+import app.tiviate.data.hiddenKey
 import app.tiviate.data.UpDownMode
 import app.tiviate.ui.organise.ChannelSheet
 import app.tiviate.ui.organise.SheetTarget
@@ -733,20 +734,45 @@ fun PlayerScreen() {
                     PickerKind.SOURCES -> {
                         val ch = current
                         val sources = produceState<List<PlaylistChannel>?>(null, o, playback.channelKey) {
-                            value = ch?.let { vm.sources(it) }
+                            value = ch?.let { vm.sources(it) } ?: emptyList()
                         }
-                        // Nothing until the links are looked up (closing here would shut the list before it opens).
-                        sources.value?.let { list ->
-                            ChoiceDialog(
+                        val list = sources.value
+                        // The source query is async: render nothing until it lands. Closing on null ran
+                        // during composition — before the query could even start — so the picker never showed.
+                        LaunchedEffect(list) { if (list != null && list.isEmpty()) done() }
+                        if (list != null && list.isNotEmpty()) {
+                            val hidden = settings.hiddenSources
+                            val playing = playback.channelKey
+                            SourcesDialog(
                                 title = t("Sources"),
-                                choices = list.mapIndexed { i, src ->
-                                    Choice(
-                                        tf("Link %d", i + 1),
-                                        playback.channelKey == src.channel.stableKey || playback.channelKey == "${src.channel.playlistId}:${src.channel.stableKey}",
-                                    ) { vm.playSource(src); done() }
+                                rows = list.mapIndexed { i, src ->
+                                    val k = src.hiddenKey
+                                    val isOwn = i == 0
+                                    val off = !isOwn && k in hidden
+                                    val on = playing == src.channel.stableKey || playing == k
+                                    SourceRow(
+                                        tf("Link %d", i + 1) + if (off) " · ${t("Disabled")}" else "",
+                                        on,
+                                        {
+                                            if (off) save { s -> s.copy(hiddenSources = s.hiddenSources - k) }
+                                            vm.playSource(src); done()
+                                        },
+                                        // Long-OK disables a faulty line (it leaves the failover too) or brings it back.
+                                        if (isOwn) null else {
+                                            {
+                                                if (off) {
+                                                    save { s -> s.copy(hiddenSources = s.hiddenSources - k) }
+                                                    vm.showToast(t("Source re-enabled"))
+                                                } else {
+                                                    save { s -> s.copy(hiddenSources = s.hiddenSources + k) }
+                                                    if (on) vm.playSource(list[0]) // the line that played is gone: back to the channel's own link
+                                                    vm.showToast(t("Source disabled"))
+                                                }
+                                            }
+                                        },
+                                    )
                                 },
-                                empty = t("This channel has only one link."),
-                                tag = "sources_dialog", onDismiss = { done() },
+                                onDismiss = { done() },
                             )
                         }
                     }

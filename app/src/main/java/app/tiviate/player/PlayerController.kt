@@ -6,6 +6,7 @@ import android.os.Looper
 import app.tiviate.data.AppSettings
 import app.tiviate.data.ChannelRepository
 import app.tiviate.data.PlaylistChannel
+import app.tiviate.data.hiddenKey
 import app.tiviate.data.SettingsStore
 import app.tiviate.core.catchup.Catchup
 import app.tiviate.data.db.ChannelEntity
@@ -246,7 +247,7 @@ class PlayerController(
         val started = engine.startCount
         scope.launch {
             val sibling = if (settings.repeatsAsSources && settings.failoverWithinPlaylist) runCatching { channels.siblingSources(own) }.getOrDefault(emptyList())
-                .firstOrNull { it.channel.streamUrl !in tried && allowed(it.channel) } else null
+                .filter { it.hiddenKey !in settings.hiddenSources }.firstOrNull { it.channel.streamUrl !in tried && allowed(it.channel) } else null
             val next = runCatching { channels.elsewhere(own) }.getOrDefault(emptyList())
                 .firstOrNull { it.channel.streamUrl !in tried && allowed(it.channel) }?.takeIf { copies < MAX_COPIES }
             val e = engineOrNull ?: return@launch
