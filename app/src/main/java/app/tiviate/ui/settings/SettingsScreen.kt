@@ -1351,7 +1351,15 @@ private fun OtherSection() {
 @Composable
 private fun AboutSection() {
     SectionColumn {
-        Heading("Tiviate ${BuildConfig.VERSION_NAME}")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Heading("Tiviate ${BuildConfig.VERSION_NAME}")
+            // The personal build marks itself: same look upstream, but this one carries the private patches.
+            androidx.tv.material3.Text(
+                "个人版",
+                modifier = Modifier.background(Tokens.Cyan.copy(alpha = 0.16f), Tokens.Shape).padding(horizontal = 10.dp, vertical = 3.dp),
+                style = androidx.compose.ui.text.TextStyle(color = Tokens.Cyan, fontSize = Tokens.CaptionSize, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+            )
+        }
         Caption(t("A player for your own IPTV playlists. Tiviate doesn't provide any channels or content."))
         // Who made it.
         Row(
