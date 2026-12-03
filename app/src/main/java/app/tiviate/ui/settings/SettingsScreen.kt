@@ -1350,17 +1350,20 @@ private fun OtherSection() {
 
 /**
  * cn: a toggle the personal build adds or defaults on (upstream doesn't have it, or has it off).
- * The small "cn" chip keeps the personal settings distinguishable from the upstream ones.
+ * The small "cn" chip sits inside the row, next to the switch, so it reads as part of the entry.
  */
 @Composable
 private fun CnToggleRow(label: String, checked: Boolean, onToggle: () -> Unit, tag: String? = null) {
-    Column {
-        ToggleRow(label, checked, onToggle, tag = tag)
-        androidx.tv.material3.Text(
-            "cn",
-            modifier = Modifier.padding(start = 18.dp, top = 2.dp).background(Tokens.Cyan.copy(alpha = 0.16f), Tokens.Shape).padding(horizontal = 7.dp, vertical = 1.dp),
-            style = androidx.compose.ui.text.TextStyle(color = Tokens.Cyan, fontSize = Tokens.CaptionSize, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-        )
+    FocusSurface(onClick = onToggle, modifier = Modifier.fillMaxWidth().then(if (tag != null) Modifier.testTag(tag) else Modifier), shape = Tokens.SmallShape, scale = 1.01f) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, modifier = Modifier.weight(1f), style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize))
+            androidx.tv.material3.Text(
+                "cn",
+                modifier = Modifier.padding(horizontal = 6.dp).background(Tokens.Cyan.copy(alpha = 0.16f), Tokens.Shape).padding(horizontal = 7.dp, vertical = 1.dp),
+                style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.CaptionSize, fontWeight = FontWeight.SemiBold),
+            )
+            app.tiviate.ui.components.Switch(checked, Modifier)
+        }
     }
 }
 
