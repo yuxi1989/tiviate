@@ -213,15 +213,15 @@ fun PlayerScreen() {
                 vm.close()
                 if ((context as? app.tiviate.MainActivity)?.enterPip() != true) vm.showToast(t("This TV doesn't support picture-in-picture"))
             },
+            if (catchup == null && settings.repeatsAsSources) OptionItem("option_sources", t("Sources"), vm.sourceCount.value.takeIf { it > 1 }?.let { tf("Link %d / %d", vm.currentLine(), it) } ?: tf("Link %d", vm.currentLine())) {
+                pick("option_sources", PickerKind.SOURCES)
+            } else null,
             OptionItem("option_display", t("Display"), settings.displayModeFor(ch?.let { "${it.playlistId}:${it.stableKey}" }).label) { pick("option_display", PickerKind.DISPLAY) },
             OptionItem("option_zoom", t("Zoom"), "${settings.zoomPercent}%") { pick("option_zoom", PickerKind.ZOOM) },
             OptionItem(
                 "option_quality", t("Quality"),
                 if (playback.videoHeight > 0) "${playback.videoWidth} × ${playback.videoHeight}" else t("Automatic"),
             ) { pick("option_quality", PickerKind.QUALITY) },
-            if (catchup == null && settings.repeatsAsSources) OptionItem("option_sources", t("Sources"), sourceCount.takeIf { it > 1 }?.let { tf("Link %d / %d", vm.currentLine(), it) } ?: tf("Link %d", vm.currentLine())) {
-                pick("option_sources", PickerKind.SOURCES)
-            } else null,
             OptionItem("option_stats", t("Stats"), if (showStats) t("On") else t("Off")) { vm.lastOptionTag = "option_stats"; vm.toggleStats() },
             OptionItem("option_sleep", t("Sleep timer"), sleepMinutes?.let { tf("%d min left", it) } ?: t("Off")) { pick("option_sleep", PickerKind.SLEEP) },
             OptionItem("option_multiview", t("Multi-view"), null) { vm.lastOptionTag = "option_multiview"; vm.close(); nav.push(Screen.MultiView) },
@@ -486,12 +486,9 @@ fun PlayerScreen() {
         VideoSlot(settings.displayModeFor(channelKey), settings.zoomPercent, videoModifier, blackOnSwitch = settings.blackOnSwitch, onBounds = { videoRect = it })
         if (showStats) StatsOverlay(engine)
 
-        // Switching: the previous channel's picture is still on screen (TextureView, or the frozen
-        // SurfaceView copy), so the spinner waits.
+        // Switching: the previous channel's picture is still on screen (two-surface rotation), so the spinner waits.
         val freezeHolding = LocalVideoLayout.current.freezeHolding
-        val holdingLastFrame = !settings.blackOnSwitch &&
-            playback.retrying == 0 && playback.notice == null &&
-            (freezeHolding || (settings.videoTextureView && ChannelSwitch.holdingRecent()))
+        val holdingLastFrame = !settings.blackOnSwitch && playback.retrying == 0 && playback.notice == null && freezeHolding
         if (playback.isBuffering && !playback.isPaused && playback.error == null && !holdingLastFrame) BufferingIndicator(playback.retrying, playback.notice)
         if (playback.isPaused) PausedBadge()
         if (recordingNow != null && inFullscreen) {

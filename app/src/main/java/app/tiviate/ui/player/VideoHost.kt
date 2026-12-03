@@ -115,7 +115,6 @@ fun VideoHost(engine: PlaybackEngine) {
                 .offset { IntOffset(b.left.roundToInt(), b.top.roundToInt()) }
                 .size(with(density) { b.width.toDp() }, with(density) { b.height.toDp() }),
             blackOnSwitch = spec.blackOnSwitch,
-            textureView = settings.videoTextureView,
             onFreeze = { layout.freezeHolding = it },
         )
     }

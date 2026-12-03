@@ -175,7 +175,7 @@ class PlayerViewModel(private val graph: AppGraph) : ViewModel() {
     fun tune(channel: ChannelEntity) {
         tuneJob?.cancel()
         _pending.value = null
-        // The picture of the channel being left stays up until the next one shows (TextureView).
+        // The picture of the channel being left stays up until the next one shows (two-surface rotation).
         ChannelSwitch.mark()
         // Favourites from all playlists: a channel of another playlist plays with that playlist's user agent.
         controller.tune(channel, (if (channel.playlistId == _playlist.value?.id) _playlist.value else playlists.value.firstOrNull { it.id == channel.playlistId })?.userAgent)

@@ -3,7 +3,7 @@ package app.tiviate.ui.player
 import android.os.SystemClock
 
 /**
- * When the last channel switch happened. A TextureView keeps the picture of the channel being left
+ * When the last channel switch happened. The two-surface rotation keeps the picture of the channel being left
  * while the next one loads, so the spinner is held back for a moment instead of covering it at once.
  */
 object ChannelSwitch {

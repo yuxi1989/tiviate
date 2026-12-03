@@ -38,25 +38,22 @@ import app.tiviate.player.PlaybackEngine
  */
 @OptIn(UnstableApi::class)
 @Composable
-fun VideoSurface(engine: PlaybackEngine, mode: DisplayMode, zoomPercent: Int, videoWidth: Int, videoHeight: Int, modifier: Modifier = Modifier, blackOnSwitch: Boolean = false, textureView: Boolean = false, onFreeze: (Boolean) -> Unit = {}) {
+fun VideoSurface(engine: PlaybackEngine, mode: DisplayMode, zoomPercent: Int, videoWidth: Int, videoHeight: Int, modifier: Modifier = Modifier, blackOnSwitch: Boolean = false, onFreeze: (Boolean) -> Unit = {}) {
     BoxWithConstraints(modifier.clipToBounds(), contentAlignment = Alignment.Center) {
         val frame = videoFrame(mode, zoomPercent, constraints.maxWidth, constraints.maxHeight, videoWidth, videoHeight)
         val size = with(LocalDensity.current) { DpSize(frame.width.toDp(), frame.height.toDp()) }
-        PlayerSurface(engine, Modifier.requiredSize(size), blackOnSwitch, textureView, onFreeze)
+        PlayerSurface(engine, Modifier.requiredSize(size), blackOnSwitch, onFreeze)
     }
 }
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwitch: Boolean, textureView: Boolean, onFreeze: (Boolean) -> Unit) {
+private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwitch: Boolean, onFreeze: (Boolean) -> Unit) {
     val playback by engine.state.collectAsStateWithLifecycle()
 
-    if (blackOnSwitch || textureView) {
-        // The simple path: one surface, rebuilt when the render type changes. A TextureView keeps
-        // its last picture across a switch by itself; a black switch asks for the flash anyway.
-        key(textureView) {
-            PlayerViewHost(engine, textureView, Modifier.fillMaxSize())
-        }
+    if (blackOnSwitch) {
+        // The simple path: one surface; "black while switching" asks for the flash anyway.
+        PlayerViewHost(engine, Modifier.fillMaxSize())
         // Release the engine's hold on the switch (the surface is already in place).
         LaunchedEffect(playback.channelKey) { engine.surfaceReady() }
         return
@@ -65,9 +62,9 @@ private fun PlayerSurface(engine: PlaybackEngine, modifier: Modifier, blackOnSwi
     // Two holders alternate. A switch activates the other holder (hidden until its first frame),
     // and the decoder writes the new stream there — its warm-up (uninitialized green/black
     // buffers) never reaches the screen. The retired holder's surface is never written again, so
-    // its last picture stays on screen: the continuity a TextureView has, on the hardware path.
-    // (A PixelCopy snapshot can't do this: the compositor copies whenever it likes, on this kind
-    // of device usually after the decoder flush, freezing the green buffer instead.)
+    // its last picture stays on screen, on the smooth hardware path. (A PixelCopy snapshot can't
+    // do this: the compositor copies whenever it likes, on this kind of device usually after the
+    // decoder flush, freezing the green buffer instead.)
     var holder by remember { mutableStateOf(0) }
     var shownKey by remember { mutableStateOf<String?>(null) }
     var waiting by remember { mutableStateOf(false) }
@@ -149,13 +146,11 @@ private fun SurfaceHolder(engine: PlaybackEngine, live: Boolean, waiting: Boolea
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun PlayerViewHost(engine: PlaybackEngine, textureView: Boolean, modifier: Modifier) {
+private fun PlayerViewHost(engine: PlaybackEngine, modifier: Modifier) {
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            (if (textureView) android.view.LayoutInflater.from(context)
-                .inflate(app.tiviate.R.layout.player_view_texture, null) as PlayerView
-            else PlayerView(context)).apply {
+            PlayerView(context).apply {
                 useController = false
                 setKeepContentOnPlayerReset(true)
                 setShutterBackgroundColor(Color.BLACK)
