@@ -6,6 +6,7 @@ import app.tiviate.data.db.EpgSourceEntity
 import app.tiviate.data.db.PlaylistEntity
 import app.tiviate.data.db.PlaylistType
 import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -59,6 +60,20 @@ class EpgSyncerTest {
         } + listOf("news.one", "9001").joinToString("") { id ->
             programmes.joinToString("") { (a, b, t) -> "<programme start=\"${fmt(a)}\" stop=\"${fmt(b)}\" channel=\"$id\"><title>$t</title></programme>" }
         } + "</tv>"
+    }
+
+    /** GitHub #44: a guide update says how far it is (by the file's size) while it runs, and nothing once it's done. */
+    @Test
+    fun aGuideUpdateReportsHowFarItIs() = runBlocking {
+        h.routes["/epg.xml.gz"] = { gzipOctet(epg("Show")) }
+        val id = setUpPlaylist()
+        val syncer = h.epgSyncer()
+        val seen = java.util.Collections.synchronizedList(mutableListOf<EpgSyncer.GuideProgress?>()) as MutableList<EpgSyncer.GuideProgress?>
+        val watch = launch(kotlinx.coroutines.Dispatchers.Unconfined) { syncer.progress.collect { seen += it } }
+        syncer.syncForPlaylist(id)
+        watch.cancel()
+        assertTrue("a percentage while reading: $seen", seen.any { (it?.percent ?: -1) in 1..100 })
+        assertNull("nothing once done", syncer.progress.value)
     }
 
     /** Free-TV's playlist lists over a hundred guide links: each one is read, and one that fails doesn't stop the rest. */
@@ -274,6 +289,53 @@ class EpgSyncerTest {
         assertEquals(listOf("First A", "First B"), h.db.epg().programmesFor(listOf(ref), 0, Long.MAX_VALUE).map { it.title })
         val source = h.db.epg().autoSource(id)!!
         assertTrue(source.lastError!!.contains("404"))
+    }
+
+    /**
+     * Discussion #19: a guide merged from several files spelled a channel's id in its programmes with other capitals
+     * than in its <channel> ("fox.news.hd" for "Fox.News.HD"). The channel was linked, yet showed no programmes.
+     */
+    @Test
+    fun programmesFindTheirChannelWhateverItsCapitals() = runBlocking {
+        val hour = 3_600_000L
+        fun fmt(ms: Long) = java.text.SimpleDateFormat("yyyyMMddHHmmss Z", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(ms))
+        fun programme(channel: String, title: String) = "<programme start=\"${fmt(h.now)}\" stop=\"${fmt(h.now + hour)}\" channel=\"$channel\"><title>$title</title></programme>"
+        h.routes["/epg.xml"] = {
+            text(
+                "<tv><channel id=\"Fox.News.HD\"><display-name>Fox News Channel HD</display-name></channel>" +
+                    "<channel id=\"Sky.Two\"><display-name>Sky Two</display-name></channel>" +
+                    programme("fox.news.hd", "Jesse Watters Primetime") + programme("SKY.TWO", "Late News") + "</tv>",
+            )
+        }
+        h.routes["/list.m3u"] = {
+            text("#EXTM3U url-tvg=\"${h.url("/epg.xml")}\"\n#EXTINF:-1 tvg-id=\"Fox.News.HD\",FOX News\nhttp://h/1.m3u8\n#EXTINF:-1,Sky Two\nhttp://h/2.m3u8\n")
+        }
+        val id = h.db.playlists().insert(PlaylistEntity(name = "P", type = PlaylistType.M3U_URL, url = h.url("/list.m3u")))
+        h.playlistSyncer().sync(id)
+        h.epgSyncer().syncForPlaylist(id)
+        suspend fun titles(name: String) = h.db.channels().allInPlaylist(id).first { it.name == name }.epgRef
+            ?.let { ref -> h.db.epg().programmesFor(listOf(ref), 0, Long.MAX_VALUE).map { it.title } }
+        assertEquals("by tvg-id", listOf("Jesse Watters Primetime"), titles("FOX News"))
+        assertEquals("by name", listOf("Late News"), titles("Sky Two"))
+    }
+
+    /** GitHub #51: a TV whose clock said March 2007 "updated" the guide; it would keep no programmes. It waits for the clock. */
+    @Test
+    fun aGuideUpdateWaitsForTheTvsClock() = runBlocking {
+        h.routes["/epg.xml.gz"] = { gzipOctet(epg("First")) }
+        val id = setUpPlaylist()
+        h.epgSyncer().syncForPlaylist(id)
+        val updatedAt = h.db.epg().autoSource(id)!!.lastSyncAt
+        val asked = h.server.requestCount
+        h.now = java.time.Instant.parse("2007-03-19T22:41:00Z").toEpochMilli()
+        val result = h.epgSyncer().syncForPlaylist(id)
+        assertEquals(1, result.failedSources)
+        assertEquals("nothing downloaded", asked, h.server.requestCount)
+        val ref = h.db.channels().allInPlaylist(id).first { it.name == "News One HD" }.epgRef!!
+        assertEquals(listOf("First A", "First B"), h.db.epg().programmesFor(listOf(ref), 0, Long.MAX_VALUE).map { it.title })
+        val source = h.db.epg().autoSource(id)!!
+        assertEquals(updatedAt, source.lastSyncAt)
+        assertEquals(EpgSyncer.CLOCK_WRONG, source.lastError)
     }
 
     @Test

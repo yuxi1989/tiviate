@@ -2,6 +2,91 @@
 
 All notable changes to Tiviate. Versions follow `versionName` in `app/build.gradle.kts`.
 
+## 0.7.8 — 2026-12-05
+
+### Added
+- **Organise from your phone** takes a **Stalker portal** too (portal address and MAC address): before, the phone page had
+  only Xtream Codes and M3U, so a portal never reached the TV (Reddit).
+
+### Fixed
+- **Remote buttons**: Back in a button's press list went to Settings instead of one step back; Left took the focus out
+  of the list (in every list dialog on a TV, now kept in the list); and the channel stopped there although **Keep the
+  channel playing in Settings** was on (it now covers Remote buttons, Option cards and the group managers too) (Reddit).
+- **Multi-view**: a tile the device can't decode (a TV box often plays one or two pictures at once) says so instead of
+  "connection limit?", and the event log names the reason (Reddit).
+
+## 0.7.7 — 2026-12-04
+
+### Added
+- **Left/Right skip in the archive**: watching a programme from the archive, Left and Right jump back and ahead (the
+  channel list and TV guide are in the options). How far: **Settings → Playback → Skip with Left/Right in the archive**,
+  5 s to 5 min; the remote's rewind and fast-forward keys use it too (#53).
+- **Movies & Series**: Left (also on the Movies tab) opens the menu (Search, TV, Sports, Movies & Series, Recordings,
+  Settings) beside the groups, as in the TV guide; Back from Movies & Series returns to that menu, and a remote button
+  can open Movies & Series (Settings → Remote buttons). From a viewer's email.
+- **Tiviate keeps its own event log** for bug reports: what played, the archive links it tried and the servers'
+  answers, playlist and guide updates, errors (logins and links taken out). **Send logs** includes it: a phone's system
+  log kept only minutes of other apps' noise (#31).
+- **Send a report to the developer** (Settings → About) and a question after a crash, with an opt-in **Send crash
+  reports automatically**; reports go through a small open relay (`report-relay/`) to the developer's private reports.
+  Shown once the relay is running. What a report holds: [PRIVACY.md](PRIVACY.md).
+
+### Changed
+- **On by default** (most viewers never open Settings): favourite channels first in search, the Catch-up group, tidier
+  channel names, matching guides more loosely, the best quality first in Sports, Continue watching on the Android TV
+  home screen, the Speed and Download buttons for films and episodes. Earlier installs get them once; turn any off in
+  Settings.
+
+### Fixed
+- **Search** found nothing for a channel that was there (a TV searching "ТНТ"): when the search index misses channels
+  whose names match, it is built again and the search runs once more (#52).
+- **TV guide**: a guide that spells a channel's id with other capitals in its programmes than in its channel list
+  (common in guides merged from several files) showed no programmes for that channel, although it was linked
+  (discussion #19).
+
+## 0.7.6 — 2026-12-04
+
+### Changed
+- **Search** shows the channels found in columns of three instead of one long row, so a TV screen shows many more at
+  once (#46).
+
+### Fixed
+- **Archive on EDEM links** (`/iptv/<token>/<id>/index.m3u8` with `tvg-rec`) played live TV: the server answers other
+  archive file names with the live stream, so its own `?utc=` form is now tried first (#47).
+- **A device whose clock isn't set** (one TV said March 2007) no longer empties the TV guide with an update: the guide
+  stays as it is, and Settings → TV guide says the date is wrong (#51).
+- **Send logs** now names each archive link tried and what the server answered, by file name and times only (no server
+  address or login), to find why an archive doesn't play (#31).
+
+## 0.7.5 — 2026-12-04
+
+### Added
+- **Sort favorites** (Settings → Playlists): My order, Name or Number (r/Tiviate).
+- **Number favorites 1, 2, 3…** (Settings → Playlists, off by default): in Favorites the list counts from 1 and the
+  remote's number keys pick from it (r/Tiviate).
+
+### Changed
+- **Moving through the groups** (channel list and TV guide) is smooth: a group's channels load once you stop on it for a
+  moment, not for every group on the way; Right or OK loads it at once.
+- **Sports**: the preview names its channel, and OK on it, or a second OK on the game playing, goes fullscreen; from
+  Sports opened in the guide it went back to the guide.
+- Phones: **one tap on the video opens the full menu** with the programme on now, Channels, TV guide and a new
+  **Exit fullscreen** card, instead of a small row of buttons first (#48).
+- TVs: the options open with **Channels, TV guide and a new Exit Tiviate card** in view (the row no longer starts
+  scrolled past them); Exit also gives touch screens in the TV layout a way out (#48, discussion #43).
+- **Update guide now** shows how far it is (a percentage, or the programmes read so far) and keeps showing it when you
+  leave Settings and come back, instead of offering to start another update (#44).
+
+### Fixed
+- Turning on **Match guides more loosely** or **Match guides by channel id only** no longer closes Tiviate (#50).
+- **Restoring a backup** no longer waits for every guide to download: the channels come back, the screens restart, and
+  the guides and Movies & Series load in the background. Back closes the restore question on a TV, a restore cut short
+  loads the playlists at the next start, and reopening Tiviate from Recents no longer asks again (#45).
+- **Movies & Series**: a focused poster no longer pushes its row's name under the featured title (#49).
+- Rows of cards (Movies & Series, Sports, Search, film and person pages) no longer cut off the edge of the focused card.
+- Android 9 TVs (Fire TV, Mi Box): a series with very many episodes no longer fails to show where you stopped in them
+  (found on a TV emulator: that Android's database takes at most 999 values in one query).
+
 ## 0.7.4 — 2026-12-03
 
 Everything new is **off until you turn it on** in Settings (or is a new choice in a menu), so nothing changes by itself.

@@ -16,7 +16,9 @@ import app.tiviate.data.db.TiviateDatabase
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.xmlpull.v1.XmlPullParser
@@ -46,6 +48,12 @@ class EpgSyncer(
     private val channelOffsets: suspend () -> Map<String, Int> = { emptyMap() },
 ) {
 
+    /** A guide being read: how far into the file (when the server gives its size) and the programmes so far. */
+    data class GuideProgress(val percent: Int?, val programmes: Int)
+
+    /** The guide update running now, null when none: Settings shows it, also after leaving and coming back (GitHub #44). */
+    val progress = MutableStateFlow<GuideProgress?>(null)
+
     suspend fun syncForPlaylist(playlistId: Long, onProgress: (Int) -> Unit = {}): EpgSyncResult =
         syncPlaylists(listOf(playlistId), onProgress)
 
@@ -55,11 +63,22 @@ class EpgSyncer(
      * playlist, so refreshing one playlist never drops another playlist's guide.
      */
     suspend fun syncPlaylists(playlistIds: List<Long>, onProgress: (Int) -> Unit = {}): EpgSyncResult = withContext(Dispatchers.IO) {
+        progress.value = GuideProgress(null, 0)
+        try { syncAll(playlistIds, onProgress) } finally { progress.value = null }
+    }
+
+    private suspend fun syncAll(playlistIds: List<Long>, onProgress: (Int) -> Unit): EpgSyncResult {
         val playlists = playlistIds.distinct().mapNotNull { db.playlists().get(it) }
-        if (playlists.isEmpty()) return@withContext EpgSyncResult(0, 0, 0)
+        if (playlists.isEmpty()) return EpgSyncResult(0, 0, 0)
         val pastMs = pastDays().coerceIn(1, 14) * DAY
         playlists.forEach { ensureAutoSource(it) }
         val sources = playlists.flatMap { db.epg().sourcesFor(it.id) }.distinctBy { it.id }
+        // A clock not set yet (GitHub #51: a TV said March 2007) would keep no programmes: the guide stays as it is.
+        if (clock() < CLOCK_SET) {
+            app.tiviate.data.EventLog.note("Guide", "not updated: the device's clock says ${java.util.Date(clock())}")
+            sources.forEach { db.epg().updateSource(it.copy(lastError = CLOCK_WRONG)) }
+            return EpgSyncResult(0, 0, sources.size)
+        }
         val everyPlaylist = (db.playlists().all().filter { it.enabled }.map { it.id } + playlists.map { it.id }).distinct()
         // Channels with an archive keep their programmes for as long as the archive reaches (catch-up).
         val archiveMs = maxOf(pastMs, (everyPlaylist.maxOfOrNull { db.channels().archiveDays(it).first() } ?: 0).coerceAtMost(14) * DAY)
@@ -73,13 +92,18 @@ class EpgSyncer(
             val wanted = if (owner != null) wantedFor(listOf(owner.id)) else shared ?: wantedFor(everyPlaylist).also { shared = it }
             try {
                 val base = total
-                total += syncSource(source, owner?.userAgent, wanted, pastMs, archiveMs) { onProgress(base + it) }
+                total += syncSource(source, owner?.userAgent, wanted, pastMs, archiveMs) { n ->
+                    onProgress(base + n)
+                    progress.update { it?.copy(programmes = base + n) }
+                }
                 ok++
+                app.tiviate.data.EventLog.note("Guide", "source ${source.id} (${source.origin}): ${total - base} programmes")
             } catch (e: CancellationException) {
                 withContext(NonCancellable) { discardNextGeneration(source.id) }
                 throw e
             } catch (e: Exception) {
                 failed++
+                app.tiviate.data.EventLog.note("Guide", "source ${source.id} (${source.origin}) failed: ${e.message ?: e.javaClass.simpleName}")
                 discardNextGeneration(source.id)
                 db.epg().source(source.id)?.let { db.epg().updateSource(it.copy(lastError = e.message ?: e.javaClass.simpleName)) }
             }
@@ -89,7 +113,7 @@ class EpgSyncer(
         val idOnly = idOnlyMatch()
         relinked.forEach { EpgLinker(db, clock, loose, idOnly).relink(it) }
         db.epg().deleteEndedBefore(clock() - pastMs, clock() - archiveMs)
-        EpgSyncResult(total, ok, failed)
+        return EpgSyncResult(total, ok, failed)
     }
 
     private suspend fun wantedFor(playlistIds: List<Long>) =
@@ -110,6 +134,18 @@ class EpgSyncer(
         }
     }
 
+    /** Counts what is read of a guide file of [size] bytes (the packed size for .gz), for [progress]; unknown size: no percent. */
+    private fun counted(input: java.io.InputStream, size: Long): java.io.InputStream = if (size <= 0) input else object : java.io.FilterInputStream(input) {
+        private var read = 0L
+        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { n ->
+            if (n > 0) {
+                read += n
+                val percent = (read * 100 / size).toInt().coerceAtMost(100)
+                if (progress.value?.percent != percent) progress.update { it?.copy(percent = percent) }
+            }
+        }
+    }
+
     private suspend fun syncSource(source: EpgSourceEntity, userAgent: String?, wanted: WantedChannels, pastMs: Long, archiveMs: Long, onProgress: (Int) -> Unit): Int {
         val generation = source.activeGeneration + 1
         db.epg().deleteGeneration(source.id, generation)
@@ -124,7 +160,7 @@ class EpgSyncer(
             try {
                 http.getOrThrow(link, userAgent, "Guide").use { response ->
                     XmltvParser(newPullParser, windowStartMs = now - archiveMs, windowEndMs = now + futureMs)
-                        .parse(Decompress.wrap(response.body.byteStream()), handler)
+                        .parse(Decompress.wrap(counted(response.body.byteStream(), response.body.contentLength())), handler)
                 }
                 handler.linkDone()
             } catch (e: CancellationException) {
@@ -159,22 +195,27 @@ class EpgSyncer(
         /** Channels an earlier link of the same source already filled: later links don't add them twice. */
         private val filled = HashSet<String>()
         private val filling = HashSet<String>()
+        /** One spelling per guide id, the first seen: merged guides write "fox.news.hd" for "Fox.News.HD" (discussion #19). */
+        private val spelling = HashMap<String, String>()
+        private fun canon(id: String) = spelling.getOrPut(id.lowercase()) { id }
         private val buffer = ArrayList<ProgrammeEntity>(BATCH)
         private val offsetMs = source.timeOffsetMin * 60_000L
         var count = 0
             private set
 
         override fun onChannel(c: XmltvChannel) {
-            if (channelIds.add(c.id)) channels += EpgChannelEntity(source.id, c.id, c.displayNames.joinToString(EpgChannelEntity.NAME_SEPARATOR), c.iconUrl)
-            if (wanted.matches(c)) wantedIds += c.id
+            val id = canon(c.id)
+            if (channelIds.add(id)) channels += EpgChannelEntity(source.id, id, c.displayNames.joinToString(EpgChannelEntity.NAME_SEPARATOR), c.iconUrl)
+            if (wanted.matches(c)) wantedIds += id
         }
 
         // Programmes listed before their <channel> element can still match directly by tvg-id.
-        override fun wantsChannel(channelId: String) = channelId !in filled && (channelId in wantedIds || wanted.hasTvgId(channelId))
+        override fun wantsChannel(channelId: String) = canon(channelId).let { it !in filled && (it in wantedIds || wanted.hasTvgId(it)) }
 
         override fun onProgramme(p: XmltvProgramme) {
-            filling += p.channelId
-            val ref = "${source.id}:${p.channelId}"
+            val id = canon(p.channelId)
+            filling += id
+            val ref = "${source.id}:$id"
             val shift = offsetMs + (channelOffsets[ref] ?: 0) * 60_000L
             buffer += ProgrammeEntity(
                 sourceId = source.id,
@@ -228,6 +269,10 @@ class EpgSyncer(
     companion object {
         const val DAY = 86_400_000L
         private const val BATCH = 500
+        /** The guide's error while the device's clock isn't set (Settings shows it translated). */
+        const val CLOCK_WRONG = "This device's date is wrong, so the guide wasn't updated. Set the date and time in the device's settings."
+        // shortcut: a fixed date before this release; a clock earlier than it is unset. Move it on in a later release if needed.
+        private const val CLOCK_SET = 1_767_225_600_000L // 2026-01-01
     }
 }
 
@@ -274,7 +319,8 @@ class EpgLinker(
             if (ref == row.epgRef && icon == row.logoFallback) null else Triple(row.id, ref, icon)
         }
         if (updates.isEmpty()) return
-        db.runInTransaction { for ((id, ref, icon) in updates) db.channels().setEpgBlocking(id, ref, icon) }
+        // Off the main thread: Settings relinks from it, and this transaction blocks (a crash, GitHub discussion #50).
+        withContext(Dispatchers.IO) { db.runInTransaction { for ((id, ref, icon) in updates) db.channels().setEpgBlocking(id, ref, icon) } }
     }
 
     companion object {

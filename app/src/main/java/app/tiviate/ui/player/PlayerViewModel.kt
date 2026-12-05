@@ -48,7 +48,6 @@ sealed interface Overlay {
     data object Options : Overlay
     /** A choice list opened from an options card; closing it returns to the options. */
     data class Picker(val kind: PickerKind) : Overlay
-    data object TouchControls : Overlay
 }
 
 enum class PickerKind { AUDIO, SUBTITLES, DISPLAY, ZOOM, QUALITY, SLEEP, AUDIO_SYNC, SOURCES }
@@ -329,7 +328,9 @@ class PlayerViewModel(private val graph: AppGraph) : ViewModel() {
             val number = numberEntry.commitIfDue(SystemClock.elapsedRealtime())
             _numberText.value = numberEntry.text
             val pid = _playlist.value?.id ?: return@launch
-            val channel = number?.let { repo.byNumber(pid, it) }
+            // "Number favorites 1, 2, 3…" (Reddit, r/Tiviate): in Favorites a number picks the favourite at that place.
+            val byPlace = _category.value == Category.Favorites && graph.settings.settings.first().numberFavorites
+            val channel = number?.let { if (byPlace) repo.favoriteAt(pid, it) else repo.byNumber(pid, it) }
             if (channel != null) {
                 tune(channel)
                 showBanner()

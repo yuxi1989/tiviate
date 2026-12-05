@@ -1,12 +1,16 @@
 package app.tiviate.ui.search
 
+import app.tiviate.ui.components.roomForFocus
+import app.tiviate.ui.components.FocusRoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tiviate.ui.player.VideoSlot
 import app.tiviate.ui.player.backgroundWithHole
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.foundation.layout.fillMaxSize
@@ -175,14 +179,17 @@ fun SearchScreen(sports: Boolean = false) {
         }
     }
 
-    // A result plays in view and the search stays; the channel already playing goes back to watching.
+    // Fullscreen is the player at the root: Sports often sits over the guide, where Back led to the guide (owner, on his TV).
+    fun fullscreen() = nav.replaceAll(app.tiviate.ui.Screen.Player)
+
+    // A result plays in view and the search stays; the channel already playing goes fullscreen.
     fun play(channel: ChannelEntity) {
         // The search led somewhere: it goes into the recent searches (Settings can turn them off).
         if (searchSettings.searchHistoryOn && text.isNotBlank()) {
             val q = text
             graph.appScope.launch { graph.settings.update { it.copy(recentSearches = app.tiviate.data.rememberSearch(it.recentSearches, q)) } }
         }
-        if (channel.stableKey == current?.stableKey && channel.playlistId == current?.playlistId) nav.back() else graph.player.tune(channel, userAgent)
+        if (channel.stableKey == current?.stableKey && channel.playlistId == current?.playlistId) fullscreen() else graph.player.tune(channel, userAgent)
     }
 
     // Preview on focus: after a moment on a live game's card, its best channel plays beside the board.
@@ -282,7 +289,23 @@ fun SearchScreen(sports: Boolean = false) {
         Row(verticalAlignment = Alignment.Top) {
             Text(if (sports) t("Sports") else t("Search"), modifier = Modifier.weight(1f), style = TextStyle(color = Tokens.Text, fontSize = Tokens.TitleSize, fontWeight = FontWeight.SemiBold))
             if (!phone && current != null) {
-                VideoSlot(app.tiviate.data.DisplayMode.FIT, 100, Modifier.width(320.dp).aspectRatio(16f / 9f).testTag("search_video"), onBounds = { videoRect = it })
+                // The preview names its channel, and OK on it goes fullscreen (owner: there was no way to make it bigger).
+                var previewFocused by remember { mutableStateOf(false) }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FocusSurface(
+                        onClick = ::fullscreen,
+                        modifier = Modifier.width(320.dp).aspectRatio(16f / 9f).testTag("search_video_full").onFocusChanged { previewFocused = it.isFocused },
+                        container = androidx.compose.ui.graphics.Color.Transparent, focusedContainer = androidx.compose.ui.graphics.Color.Transparent, scale = 1f,
+                    ) {
+                        VideoSlot(app.tiviate.data.DisplayMode.FIT, 100, Modifier.fillMaxSize().testTag("search_video"), onBounds = { videoRect = it })
+                    }
+                    Text(
+                        current?.name.orEmpty() + if (previewFocused) " · " + t("Fullscreen") else "",
+                        modifier = Modifier.width(320.dp).testTag("search_video_channel"), maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        style = TextStyle(color = if (previewFocused) Tokens.Cyan else Tokens.TextSecondary, fontSize = Tokens.CaptionSize, fontWeight = FontWeight.SemiBold),
+                    )
+                }
             }
         }
         if (!sports) {
@@ -362,12 +385,20 @@ fun SearchScreen(sports: Boolean = false) {
         }
         if (result.channels.isNotEmpty()) {
             Section(t("Channels")) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    itemsIndexed(result.channels, key = { _, c -> c.id }) { i, c ->
-                        FocusSurface(onClick = { play(c) }, modifier = Modifier.width(220.dp).testTag("search_channel_$i")) {
-                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ChannelLogo(c, 44.dp)
-                                Text(c.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize, fontWeight = FontWeight.Medium))
+                // Columns of three, not one long row (GitHub #46); at most 50 are found, so no lazy list is needed.
+                Row(
+                    Modifier.roomForFocus().horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(FocusRoom),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    result.channels.withIndex().chunked(3).forEach { column ->
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            column.forEach { (i, c) ->
+                                FocusSurface(onClick = { play(c) }, modifier = Modifier.width(220.dp).testTag("search_channel_$i")) {
+                                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        ChannelLogo(c, 44.dp)
+                                        Text(c.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize, fontWeight = FontWeight.Medium))
+                                    }
+                                }
                             }
                         }
                     }
@@ -379,7 +410,7 @@ fun SearchScreen(sports: Boolean = false) {
         ProgrammeSection(t("Catch-up"), result.archive, "search_archive", withDay = true, onClick = ::playArchive)
         if (titles.isNotEmpty()) {
             Section(t("Movies & Series")) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                LazyRow(Modifier.roomForFocus(), contentPadding = FocusRoom, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     itemsIndexed(titles, key = { i, _ -> i }) { i, (name, kind, screen) ->
                         FocusSurface(onClick = {
                             if (searchSettings.searchHistoryOn) { val q = text; graph.appScope.launch { graph.settings.update { it.copy(recentSearches = app.tiviate.data.rememberSearch(it.recentSearches, q)) } } }
@@ -451,7 +482,7 @@ private fun ProgrammeSection(
     if (hits.isEmpty()) return
     val now = System.currentTimeMillis()
     Section(title) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        LazyRow(Modifier.roomForFocus(), contentPadding = FocusRoom, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             itemsIndexed(hits, key = { _, h -> h.programme.id }) { i, hit ->
                 FocusSurface(onClick = { onClick(hit) }, modifier = (if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier).width(300.dp).testTag("${tag}_$i")) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

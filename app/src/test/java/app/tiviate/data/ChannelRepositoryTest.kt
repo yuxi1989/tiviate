@@ -56,6 +56,23 @@ class ChannelRepositoryTest {
         assertEquals("B", repo.neighbor(pid, Category.All, a, forward = true)?.name)
     }
 
+    /** Reddit (r/Tiviate): favourites sorted by name or number (Settings), and numbered from 1 for the number keys. */
+    @Test
+    fun favoritesSortAndNumberFromOne() = runBlocking {
+        val sort = kotlinx.coroutines.flow.MutableStateFlow(ChannelSort.MANUAL)
+        val favRepo = ChannelRepository(db, clock = { 1_000L }, favoritesSort = sort)
+        val pid = seed()
+        db.favorites().toggle(pid, "D", nowMs = 1)
+        db.favorites().toggle(pid, "B", nowMs = 2)
+        db.favorites().toggle(pid, "C", nowMs = 3)
+        assertEquals("my order: as added", listOf("D", "B", "C"), favRepo.list(pid, Category.Favorites).map { it.name })
+        sort.value = ChannelSort.NAME
+        assertEquals(listOf("B", "C", "D"), favRepo.list(pid, Category.Favorites).map { it.name })
+        assertEquals("the 2nd favourite in that order", "C", favRepo.favoriteAt(pid, 2)?.name)
+        assertEquals(null, favRepo.favoriteAt(pid, 4))
+        assertEquals("the channels' own sort is untouched", listOf("A", "B", "C", "D"), favRepo.list(pid, Category.All).map { it.name })
+    }
+
     @Test
     fun neighborInFavoritesFollowsFavoriteOrder() = runBlocking {
         val pid = seed()
@@ -149,6 +166,25 @@ class ChannelRepositoryTest {
         assertEquals(listOf("Первый канал"), repo.search(pid, "перв").channels.map { it.name })
         assertEquals(listOf("НТВ HD"), repo.search(pid, "нтв").channels.map { it.name })
         assertEquals(listOf("Markíza"), repo.search(pid, "markiza").channels.map { it.name })
+    }
+
+    /** GitHub #52 (after #46): a TV found nothing for "ТНТ" although the channel was there. A search index out of step mends itself. */
+    @Test
+    fun aSearchIndexOutOfStepIsRebuilt() = runBlocking {
+        val pid = db.playlists().insert(PlaylistEntity(name = "P", type = PlaylistType.M3U_URL, url = "u"))
+        db.channels().insertAll(
+            listOf("ТНТ HD", "ТНТ4", "Первый канал").mapIndexed { i, n ->
+                ChannelEntity(
+                    playlistId = pid, stableKey = n, number = i + 1, name = n, groupName = "G", logoUrl = null, streamUrl = "s$i",
+                    tvgId = null, tvgName = null, userAgent = null, referrer = null, epgRef = null, logoFallback = null,
+                    catchupDays = null, sortIndex = i + 1, syncStamp = 1,
+                )
+            },
+        )
+        db.openHelper.writableDatabase.execSQL("DELETE FROM channel_fts WHERE docid IN (SELECT id FROM channel)") // the index loses its entries
+        assertEquals(listOf("ТНТ HD", "ТНТ4"), repo.search(pid, "тнт").channels.map { it.name })
+        assertEquals("nothing is made up", emptyList<String>(), repo.search(pid, "zzz").channels.map { it.name })
+        assertEquals("the index works again", listOf("Первый канал"), db.channels().search(pid, "перв*").map { it.name })
     }
 
     @Test

@@ -129,6 +129,8 @@ fun ChannelPanel(
     favorites: Set<String>,
     nowNext: Map<String, NowNext>,
     showNumbers: Boolean,
+    /** Number the rows 1, 2, 3… instead of the channels' own numbers ("Number favorites", in Favorites). */
+    numberFromOne: Boolean = false,
     showProgramme: Boolean,
     showDescription: Boolean,
     initialIndex: Int,
@@ -246,6 +248,7 @@ fun ChannelPanel(
                         info = if (showProgramme) channel?.epgRef?.let(nowNext::get) else null,
                         now = now,
                         showNumber = showNumbers,
+                        number = if (numberFromOne) index + 1 else null,
                         modifier = (if (isTarget) Modifier.focusRequester(rowFocus) else Modifier)
                             .then(if (channel != null) Modifier.focusRequester(rowHandles.getOrPut(channel.id) { FocusRequester() }) else Modifier)
                             .onFocusChanged { if (it.isFocused && channel != null) focused = channel },
@@ -269,6 +272,8 @@ internal fun ChannelRow(
     showNumber: Boolean,
     modifier: Modifier,
     onClick: () -> Unit,
+    /** Shown instead of the channel's own number (favourites counted from 1). */
+    number: Int? = null,
     onLongClick: () -> Unit = {},
     /** Touch screens: a tap on the logo (instead of the row) shows the channel's programmes. */
     onLogoClick: (() -> Unit)? = null,
@@ -281,7 +286,7 @@ internal fun ChannelRow(
         if (channel == null) return@FocusSurface
         Row(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (showNumber) {
-                Text("${channel.number}", modifier = Modifier.width(40.dp), style = TextStyle(color = if (isPlaying) Tokens.Cyan else Tokens.TextSecondary, fontSize = Tokens.BodySize, fontWeight = FontWeight.SemiBold))
+                Text("${number ?: channel.number}", modifier = Modifier.width(40.dp), style = TextStyle(color = if (isPlaying) Tokens.Cyan else Tokens.TextSecondary, fontSize = Tokens.BodySize, fontWeight = FontWeight.SemiBold))
             }
             if (onLogoClick == null) {
                 ChannelLogo(channel, 48.dp)
@@ -333,6 +338,40 @@ private fun DetailsCard(channel: ChannelEntity, info: NowNext?, now: Long, showD
     }
 }
 
+/**
+ * Browsing groups with the focus: a group's channels load once the focus has rested on it a moment. Holding Up/Down
+ * through many groups loaded every one on the way and felt heavy (owner, on his TV). Leaving the groups (Right, OK)
+ * loads the waiting one at once; when the groups close, nothing loads late.
+ */
+internal class SettledBrowse(private val scope: kotlinx.coroutines.CoroutineScope, private val browse: () -> (Category) -> Unit) {
+    private var job: kotlinx.coroutines.Job? = null
+    private var pending: Category? = null
+
+    fun focus(category: Category) {
+        pending = category
+        job?.cancel()
+        job = scope.launch { delay(SETTLE_MS); take()?.let(browse()) }
+    }
+
+    fun flush() {
+        job?.cancel()
+        take()?.let(browse())
+    }
+
+    private fun take(): Category? = pending.also { pending = null }
+
+    companion object {
+        const val SETTLE_MS = 300L
+    }
+}
+
+@Composable
+internal fun rememberSettledBrowse(onBrowse: (Category) -> Unit): SettledBrowse {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val latest by androidx.compose.runtime.rememberUpdatedState(onBrowse)
+    return remember { SettledBrowse(scope) { latest } }
+}
+
 @Composable
 private fun CategoriesRail(
     entries: List<RailEntry>, selected: Category, onRail: (RailEntry) -> Unit, onClose: () -> Unit, onBrowse: (Category) -> Unit,
@@ -347,6 +386,7 @@ private fun CategoriesRail(
     val playlistsAt = entries.indexOfFirst { it is RailEntry.SwitchPlaylist }
     val playlistFocus = remember { FocusRequester() }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val browse = rememberSettledBrowse(onBrowse)
     LaunchedEffect(Unit) {
         repeat(10) {
             if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect
@@ -364,7 +404,7 @@ private fun CategoriesRail(
             .onPreviewKeyEvent { e ->
                 when {
                     e.type != KeyEventType.KeyDown -> false
-                    e.key == Key.DirectionRight -> { onClose(); true }
+                    e.key == Key.DirectionRight -> { browse.flush(); onClose(); true }
                     // A fresh press only: the held Left that opened the rail mustn't run on into the playlists.
                     e.key == Key.DirectionLeft && playlistsAt >= 0 && e.nativeKeyEvent.repeatCount == 0 -> {
                         scope.launch { state.scrollToItem(playlistsAt); focusSoon(playlistFocus) }
@@ -384,13 +424,13 @@ private fun CategoriesRail(
                 is RailEntry.Pick -> Triple(entry.label, entry.count, entry.category == selected)
             }
             FocusSurface(
-                onClick = { onRail(entry) },
+                onClick = { browse.flush(); onRail(entry) },
                 onLongClick = (entry as? RailEntry.Pick)?.let { p -> { onHold(p.category) } },
                 modifier = (if (i == selectedIndex) Modifier.focusRequester(first) else Modifier)
                     .then(if (i == playlistsAt) Modifier.focusRequester(playlistFocus) else Modifier)
                     .then(if (entry is RailEntry.SwitchPlaylist) Modifier.testTag("rail_playlist_${entry.playlist.id}") else Modifier)
                     .fillMaxWidth()
-                    .onFocusChanged { if (it.isFocused && entry is RailEntry.Pick) onBrowse(entry.category) },
+                    .onFocusChanged { if (it.isFocused && entry is RailEntry.Pick) browse.focus(entry.category) },
                 container = androidx.compose.ui.graphics.Color.Transparent,
                 scale = 1.02f,
             ) {

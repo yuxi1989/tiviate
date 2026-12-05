@@ -52,6 +52,27 @@ class UiLogicTest {
         )
     }
 
+    /** GitHub #48: a phone's Exit fullscreen card sits right after TV guide, whatever order was saved. */
+    @Test
+    fun exitFullscreenSitsRightAfterTheGuide() {
+        val order = listOf("option_channels", "option_guide", "option_playpause")
+        val tags = listOf("option_playpause", "option_exit_fullscreen", "option_guide", "option_channels")
+        assertEquals(
+            listOf("option_channels", "option_guide", "option_exit_fullscreen", "option_playpause"),
+            tags.sortedBy { optionOrder(order, it) },
+        )
+    }
+
+    /** GitHub #48 on TV: the options open with Channels, TV guide and Exit in view, while the focused card is on screen. */
+    @Test
+    fun theOptionsRowShowsItsFirstCardsOnTv() {
+        val cards = app.tiviate.data.DEFAULT_OPTION_CARDS
+        assertEquals(cards.indexOf("option_guide") + 1, cards.indexOf("option_exit"))
+        assertEquals(0, app.tiviate.ui.player.firstCardShown(cards.indexOf("option_playpause")))
+        assertEquals(0, app.tiviate.ui.player.firstCardShown(5))
+        assertEquals(10, app.tiviate.ui.player.firstCardShown(12))
+    }
+
     @Test
     fun logoModelFallsBackInOrder() {
         // Plain-http logos are tried over https first: some networks stall plain http to CDNs.

@@ -354,7 +354,7 @@ fun ReorderList(items: SnapshotStateList<Pair<String, String>>, onDrop: (List<Pa
 
 /** Names of the fullscreen option cards, for the "Option cards" setting. */
 val OPTION_CARD_TITLES = mapOf(
-    "option_channels" to "Channels", "option_guide" to "TV guide", "option_archive" to "Archive", "option_playpause" to "Pause / Back to live", "option_previous" to "Previous channel",
+    "option_channels" to "Channels", "option_guide" to "TV guide", "option_exit" to "Exit Tiviate", "option_archive" to "Archive", "option_playpause" to "Pause / Back to live", "option_previous" to "Previous channel",
     "option_audio" to "Audio", "option_subtitles" to "Subtitles", "option_sources" to "Sources", "option_display" to "Display", "option_zoom" to "Zoom",
     "option_quality" to "Quality", "option_audio_sync" to "Audio sync", "option_stats" to "Stats", "option_sleep" to "Sleep timer",
     "option_record" to "Record", "option_multiview" to "Multi-view", "option_favorite" to "Favorite", "option_channel" to "Channel options", "option_pip" to "Picture-in-picture",
@@ -443,7 +443,6 @@ fun RemoteButtonsScreen() {
         kind = null // back to the button's presses
     }
     fun closeAll() { picking?.let { scope.launch { focusSoon(rows.getValue(it)) } }; picking = null; kind = null }
-    BackHandler(enabled = picking != null || warning) { if (warning) warning = false else if (kind != null) kind = null else closeAll() }
     Box(Modifier.fillMaxSize()) {
         ManagerFrame(
             t("Remote buttons"),
@@ -485,6 +484,9 @@ fun RemoteButtonsScreen() {
                 }
             }
         }
+        // After the frame's own Back (leave the screen): the newest handler wins, so a press's list closes one step at a
+        // time instead of leaving for Settings (Reddit, Cool_Preference4053).
+        BackHandler(enabled = picking != null || warning) { if (warning) warning = false else if (kind != null) kind = null else closeAll() }
         val code = picking
         val k = kind
         when {

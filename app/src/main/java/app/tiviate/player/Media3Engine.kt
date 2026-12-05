@@ -210,6 +210,7 @@ class Media3Engine(
                 reconnector.onPlaying()
                 request?.let {
                     if (!it.played) {
+                        app.tiviate.data.EventLog.note("Player", "Playing ${app.tiviate.data.Logs.archiveForm(it.url)}")
                         val film = player.isCurrentMediaItemSeekable && !player.isCurrentMediaItemLive && player.duration != C.TIME_UNSET
                         request = it.copy(played = true, film = film)
                     }
@@ -486,6 +487,7 @@ class Media3Engine(
         // The server doesn't know this link: the next form of it.
         val next = r.alternatives.firstOrNull()
         if (next != null && !r.played && StreamFallback.worthTrying(issue, alreadyTried = false)) {
+            app.tiviate.data.EventLog.note("Player", "${app.tiviate.data.Logs.archiveForm(r.url)} failed (${status?.let { "HTTP $it" } ?: error.errorCodeName}); next: ${app.tiviate.data.Logs.archiveForm(next)}")
             request = r.copy(url = next, originalUrl = next, forcedMime = null, alternatives = r.alternatives.drop(1))
             startCurrent()
             return
@@ -502,6 +504,7 @@ class Media3Engine(
             workingUrl.remove(r.channelKey)
             request = r.copy(url = r.originalUrl, forcedMime = null)
         }
+        app.tiviate.data.EventLog.note("Player", "${app.tiviate.data.Logs.archiveForm(r.url)}: ${status?.let { "HTTP $it" } ?: error.errorCodeName} (${issue.name}), played=${r.played}")
         reconnector.onIssue(issue, status?.let { "HTTP $it" } ?: error.errorCodeName)
     }
 
@@ -579,6 +582,7 @@ class Media3Engine(
     override fun seekTo(positionMs: Long) {
         val info = seekInfo() ?: return
         val target = positionMs.coerceIn(0, info.durationMs)
+        if (archiveSpan != null) app.tiviate.data.EventLog.note("Player", "Archive seek ${info.positionMs / 1000}s → ${target / 1000}s of ${info.durationMs / 1000}s")
         // Forward into the live end of a rewind window: back to the live edge (going back always goes back, even in a short window).
         if (info.live && target >= info.durationMs - LIVE_EDGE_MS && target > info.positionMs) player.seekToDefaultPosition() else player.seekTo(target)
     }
@@ -676,6 +680,18 @@ class Media3Engine(
     override fun bindView(view: PlayerView) {
         boundView = view
         view.player = player
+    }
+
+    override fun switchView(view: PlayerView) {
+        if (Looper.myLooper() != player.applicationLooper) { main.post { switchView(view) }; return }
+        val old = boundView
+        if (old === view) return
+        // PlayerView.setPlayer() returns early when the view already holds this player, so simply
+        // binding the next holder would leave the video on the previous surface. switchTargetView
+        // detaches the old view and re-points the player at this one in one call; the old view keeps
+        // its last frame via setKeepContentOnPlayerReset(true).
+        PlayerView.switchTargetView(player, old, view)
+        boundView = view
     }
 
     private fun options(type: Int): List<TrackOption> {

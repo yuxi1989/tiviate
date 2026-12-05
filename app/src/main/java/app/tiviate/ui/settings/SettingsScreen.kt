@@ -740,6 +740,12 @@ private fun PlaylistsSection() {
             scope.launch { graph.settings.update { it.copy(guideIdOnly = on) }; graph.playlists.relinkGuides(settings.looseGuideMatch, on) }
         }, tag = "setting_guide_id_only")
         Caption(t("For a guide made for your list: a channel gets a guide only when its tvg-id is the guide's channel id, never by its name."))
+        // Favorites (Reddit, r/Tiviate): their own sort, and numbers 1, 2, 3… for the remote's number keys.
+        ValueRow(t("Sort favorites"), settings.favoritesSort.label, "setting_favorites_sort") {
+            scope.launch { graph.settings.update { it.copy(favoritesSort = listOf(ChannelSort.MANUAL, ChannelSort.NAME, ChannelSort.NUMBER).after(it.favoritesSort)) } }
+        }
+        ToggleRow(t("Number favorites 1, 2, 3…"), settings.numberFavorites, { scope.launch { graph.settings.update { it.copy(numberFavorites = !it.numberFavorites) } } }, tag = "setting_number_favorites")
+        Caption(t("In Favorites the list counts from 1, and the number keys pick from it."))
         ValueRow(t("Sort channels"), settings.channelSort.label, "setting_channel_sort") {
             scope.launch { graph.settings.update { it.copy(channelSort = ChannelSort.entries.after(it.channelSort)) } }
         }
@@ -799,9 +805,7 @@ private fun PlaylistsSection() {
                         restore = { json ->
                             require(org.json.JSONObject(json).optString("app") == "Tiviate") { "Not a Tiviate backup" }
                             graph.appScope.launch {
-                                graph.player.stop()
-                                app.tiviate.data.backup.Backup(graph.db, graph.settings, BuildConfig.VERSION_NAME)
-                                    .restore(json) { id -> graph.playlists.sync(id).first { it is SyncProgress.Done || it is SyncProgress.Failed } }
+                                restoreJson(graph, json)
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { activity?.recreate() }
                             }
                         },
@@ -939,7 +943,9 @@ private fun GuideSection() {
     val sources by graph.playlists.epgSources.collectAsStateWithLifecycle(emptyList())
     val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
     var url by remember { mutableStateOf("") }
-    var updating by remember { mutableStateOf(false) }
+    // The update runs app-wide: coming back to Settings shows it going on instead of offering another (GitHub #44).
+    val guide by graph.playlists.guideProgress.collectAsStateWithLifecycle()
+    val updating = guide != null
     var unguided by remember { mutableStateOf<List<app.tiviate.data.db.ChannelEntity>?>(null) }
     var assigning by remember { mutableStateOf<app.tiviate.data.db.ChannelEntity?>(null) }
     assigning?.let { ch ->
@@ -958,7 +964,7 @@ private fun GuideSection() {
                 Text(s.name + if (s.origin == EpgOrigin.AUTO) "  (from playlist)" else "", style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize, fontWeight = FontWeight.Medium))
                 Text(XtreamUrls.redact(s.url), maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize))
                 Caption(s.lastSyncAt?.let { tf("Updated %s", DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))) } ?: t("Not updated yet"))
-                s.lastError?.let { Text(it, style = TextStyle(color = Tokens.Danger, fontSize = Tokens.CaptionSize)) }
+                s.lastError?.let { Text(t(it), style = TextStyle(color = Tokens.Danger, fontSize = Tokens.CaptionSize)) } // known errors are translated
                 var renaming by remember(s.id) { mutableStateOf(false) }
                 var newName by remember(s.id, s.name) { mutableStateOf(s.name) }
                 if (renaming) {
@@ -986,15 +992,9 @@ private fun GuideSection() {
             ActionButton(t("Add"), {
                 if (url.startsWith("http")) scope.launch { graph.playlists.addEpgSource(url); url = "" }
             }, tag = "epg_add")
-            ActionButton(if (updating) t("Updating…") else t("Update guide now"), {
+            ActionButton(guide?.let { g -> g.percent?.let { tf("Updating guide… %d%%", it) } ?: tf("Updating guide… %d programmes", g.programmes) } ?: t("Update guide now"), {
                 val pid = settings.activePlaylistId ?: return@ActionButton
-                if (!updating) {
-                    updating = true
-                    graph.appScope.launch {
-                        runCatching { graph.playlists.refreshGuide(pid) }
-                        updating = false
-                    }
-                }
+                if (!updating) graph.appScope.launch { runCatching { graph.playlists.refreshGuide(pid) } }
             }, primary = true, tag = "epg_refresh")
         }
         if (manualSources > 1) Caption(t("When two guide links have the same channel, the higher one wins (from the next guide update)."))
@@ -1004,10 +1004,7 @@ private fun GuideSection() {
                     scope.launch { unguided = if (unguided == null) graph.db.channels().withoutGuide(pid) else null }
                 }, tag = "epg_unguided")
                 ActionButton(t("Clear guide data"), {
-                    if (!updating) {
-                        updating = true
-                        graph.appScope.launch { runCatching { graph.playlists.clearGuide(pid) }; updating = false }
-                    }
+                    if (!updating) graph.appScope.launch { runCatching { graph.playlists.clearGuide(pid) } }
                 }, tag = "epg_clear")
             }
             Caption(t("Clear guide data removes every programme and loads the guide again: it helps when the guide shows old or wrong programmes."))
@@ -1142,6 +1139,10 @@ private fun PlayerSection() {
             }
         }
         Caption(t("Pause and go back on any live channel: Tiviate keeps the last minutes on the device while you watch (about 1 GB an hour in HD). Channels take a moment longer to start."))
+        // GitHub #53: how far Left/Right skip in the archive (to jump past adverts).
+        ValueRow(t("Skip with Left/Right in the archive"), settings.archiveSkipSec.let { if (it < 60) tf("%d s", it) else tf("%d min", it / 60) }, "setting_archive_skip") {
+            update { it.copy(archiveSkipSec = listOf(5, 10, 15, 30, 60, 120, 300).after(it.archiveSkipSec)) }
+        }
         ToggleRow(t("Speed button for films and episodes"), settings.filmSpeed, { update { it.copy(filmSpeed = !it.filmSpeed) } }, tag = "setting_film_speed")
         Caption(t("Play films and episodes from 0.5× to 2×. Live channels always play at normal speed."))
         ToggleRow(t("Multi-view: one big picture and three small"), settings.multiViewBig, { update { it.copy(multiViewBig = !it.multiViewBig) } }, tag = "setting_multiview_big")
@@ -1404,6 +1405,19 @@ private fun AboutSection() {
         var logNote by remember { mutableStateOf<String?>(null) }
         ActionButton(t("Send logs"), { scope.launch { if (!app.tiviate.data.Logs.share(context)) logNote = t("No app on this device can receive the log.") } }, tag = "about_send_logs")
         Caption(logNote ?: t("Shares Tiviate's recent log as a text file for a bug report. Links are cut down to their server name and logins are taken out."))
+        // Owner (4 Dec 2026): a report straight to the developer, also from a TV with no app to share to (GitHub #31).
+        if (app.tiviate.data.Reports.available) {
+            val graph = LocalGraph.current
+            val settings by graph.settings.screenSettings.collectAsStateWithLifecycle(AppSettings())
+            var reporting by remember { mutableStateOf(false) }
+            ActionButton(t("Send a report to the developer"), { reporting = true }, tag = "about_send_report")
+            Caption(t("Sends what Tiviate did lately (what played, errors), the Tiviate version and the device model to the developer. Logins and links are taken out."))
+            ToggleRow(
+                t("Send crash reports automatically"), settings.autoCrashReports,
+                { scope.launch { graph.settings.update { it.copy(autoCrashReports = !it.autoCrashReports) } } }, tag = "setting_auto_crash_reports",
+            )
+            if (reporting) ReportDialog { reporting = false }
+        }
         Heading(t("Legal"))
         Caption(t("Tiviate is a player only. It does not provide, host or store any channels, playlists or streams."))
         Caption(t("You add your own subscription from your own provider, and you are responsible for having the right to watch it."))
@@ -1489,20 +1503,29 @@ private fun UpdateRows() {
     ToggleRow(t("Check for updates automatically"), settings.checkUpdates, { scope.launch { graph.settings.update { it.copy(checkUpdates = !it.checkUpdates) } } }, tag = "setting_check_updates")
 }
 
-/** Restores the backup at [uri] (its playlists load first), then restarts the screens; [done] says whether it worked. */
+/**
+ * Restores the backup at [uri] (its playlists' channels load first), then restarts the screens; [done] says whether it
+ * worked. The guides and Movies & Series load afterwards in the background: waiting for a big guide kept the dialog up
+ * for many minutes (GitHub #45).
+ */
 internal fun restoreBackup(graph: app.tiviate.AppGraph, activity: android.app.Activity, uri: android.net.Uri, done: (Boolean) -> Unit) {
     graph.appScope.launch {
         val ok = runCatching {
             val json = app.tiviate.data.backup.BackupFiles.read(activity, uri)
-            graph.player.stop()
-            app.tiviate.data.backup.Backup(graph.db, graph.settings, BuildConfig.VERSION_NAME)
-                .restore(json) { id -> graph.playlists.sync(id).first { it is SyncProgress.Done || it is SyncProgress.Failed } }
+            restoreJson(graph, json)
         }.isSuccess
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
             done(ok)
             if (ok) activity.recreate()
         }
     }
+}
+
+/** A backup's data, settings and channels; then the guides and films in the background. */
+internal suspend fun restoreJson(graph: app.tiviate.AppGraph, json: String) {
+    graph.player.stop()
+    app.tiviate.data.backup.Backup(graph.db, graph.settings, BuildConfig.VERSION_NAME).restore(json) { id -> graph.playlists.syncChannels(id) }
+    graph.playlists.loadGuidesAndLibraries()
 }
 
 /** A backup file opened from a file manager: restore it, or not. */
@@ -1514,7 +1537,10 @@ internal fun RestoreBackupDialog(uri: android.net.Uri, onClose: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusSoon(first) }
-    app.tiviate.ui.organise.DialogFrame(t("Restore this backup?"), "restore_backup_dialog", onDismiss = { if (!busy) onClose() }) {
+    // Back closes it, also while restoring (that goes on, and the screens restart when it's done): on a TV the dialog
+    // had no way out (GitHub #45).
+    androidx.activity.compose.BackHandler { onClose() }
+    app.tiviate.ui.organise.DialogFrame(t("Restore this backup?"), "restore_backup_dialog", onDismiss = { onClose() }) {
         Caption(
             when {
                 failed -> t("Couldn't read this backup")
@@ -1531,6 +1557,40 @@ internal fun RestoreBackupDialog(uri: android.net.Uri, onClose: () -> Unit) {
                 }, Modifier.focusRequester(first), primary = true, tag = "restore_backup_confirm")
                 ActionButton(t("Cancel"), onClose, tag = "restore_backup_cancel")
             }
+        }
+    }
+}
+
+/** "Send a report to the developer": what happened, in the viewer's words, then Send. */
+@Composable
+private fun ReportDialog(onClose: () -> Unit) {
+    val graph = LocalGraph.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var note by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var sent by remember { mutableStateOf(false) }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusSoon(first) }
+    androidx.activity.compose.BackHandler { onClose() }
+    app.tiviate.ui.organise.DialogFrame(t("Send a report to the developer"), "report_dialog", onDismiss = { onClose() }) {
+        if (!sent) {
+            TvTextField(t("What happened? (you can leave it empty)"), note, { note = it }, Modifier.fillMaxWidth().focusRequester(first), tag = "report_note", keyboardType = androidx.compose.ui.text.input.KeyboardType.Text)
+        }
+        Caption(status ?: t("Sends what Tiviate did lately (what played, errors), the Tiviate version and the device model to the developer. Logins and links are taken out."))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (!sent) ActionButton(if (busy) t("Sending…") else t("Send"), {
+                if (busy) return@ActionButton
+                busy = true
+                graph.appScope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                    status = runCatching { app.tiviate.data.Reports.send(context, graph.http, "report", note) }.fold(
+                        { n -> sent = true; tf("Sent, report number %d. Mention it when you write about the problem.", n) },
+                        { e -> tf("Couldn't send the report: %s", e.message ?: "") },
+                    )
+                    busy = false
+                }
+            }, primary = true, tag = "report_send")
+            ActionButton(if (sent) t("Close") else t("Cancel"), onClose, tag = "report_close")
         }
     }
 }

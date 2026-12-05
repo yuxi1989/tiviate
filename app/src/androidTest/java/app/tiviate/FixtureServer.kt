@@ -27,6 +27,9 @@ class FixtureServer {
     /** When true the Xtream account's status (max_connections) takes 3 s to answer. */
     @Volatile var slowAccount = false
 
+    /** Reports posted to the stand-in relay (/report), as sent. */
+    val reports = java.util.concurrent.CopyOnWriteArrayList<String>()
+
     fun start(): FixtureServer {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -36,6 +39,8 @@ class FixtureServer {
                 val seriesId = request.requestUrl?.queryParameter("series_id")?.toLongOrNull()
                 return when {
                     path == "/portal.php" -> stalker(request)
+                    // The report relay (report-relay/): it files the report and answers with its number.
+                    path == "/report" && request.method == "POST" -> { reports += request.body.readUtf8(); MockResponse().setBody("""{"number":7}""") }
                     path == "/player_api.php" && query == "get_live_categories" ->
                         MockResponse().setBody("""[{"category_id":"1","category_name":"News & Sports"},{"category_id":"2","category_name":"Entertainment"}]""")
                     path == "/player_api.php" && query == "get_live_streams" -> MockResponse().setBody(xtreamStreams())
@@ -67,6 +72,11 @@ class FixtureServer {
                     path == "/ts.m3u" -> MockResponse().setBody("#EXTM3U\n#EXTINF:-1 group-title=\"News\",TS Channel\n${url("/hls/video/index.m3u8")}\n")
                     // Rewind live TV (0.7.4): a plain live MPEG-TS channel (12 s of the test video per connection).
                     path == "/livets.m3u" -> MockResponse().setBody("#EXTM3U\n#EXTINF:-1 group-title=\"News\",Live TS\n${url("/live/plain/1.ts")}\n")
+                    // Reddit (Cool_Preference4053): a live MPEG-TS channel with two audio languages (English, German), 12 s.
+                    path == "/twoaudio.m3u" -> MockResponse().setBody("#EXTM3U\n#EXTINF:-1 group-title=\"News\",Two Audio\n${url("/live/two/1.ts")}\n")
+                    path == "/live/two/1.ts" -> MockResponse().setHeader("Content-Type", "video/mp2t").setChunkedBody(
+                        okio.Buffer().apply { write(assets.open("fixture/live/two-audio.ts").use { s -> s.readBytes() }) }, 64 * 1024,
+                    )
                     // Chunked, with no length, as a live channel arrives (a known length would make it a seekable file).
                     path == "/live/plain/1.ts" -> MockResponse().setHeader("Content-Type", "video/mp2t").setChunkedBody(
                         okio.Buffer().apply { (0..2).forEach { write(assets.open("fixture/hls/video/seg0$it.ts").use { s -> s.readBytes() }) } }, 64 * 1024,
@@ -96,7 +106,8 @@ class FixtureServer {
                         if (request.requestUrl?.queryParameter("utc") == null) asset("fixture/hls/video/index.m3u8")
                         else MockResponse().setBody(
                             "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n" +
-                                (0 until 60).joinToString("") { "#EXTINF:4.000000,\nseg0${it % 3}.ts\n" },
+                                // The three test segments repeat, their clock starting over each time: marked, as HLS wants.
+                                (0 until 60).joinToString("") { (if (it > 0) "#EXT-X-DISCONTINUITY\n" else "") + "#EXTINF:4.000000,\nseg0${it % 3}.ts\n" },
                         )
                     path.startsWith("/iptv/T0K3N/101/seg") -> asset("fixture/hls/video/" + path.substringAfterLast('/'))
                     path == "/ru-epg.xml" -> MockResponse().setBody(guide(listOf("perviy" to "Первый канал HD", "ntv" to "НТВ")))

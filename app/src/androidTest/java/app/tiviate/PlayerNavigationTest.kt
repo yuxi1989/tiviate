@@ -166,7 +166,7 @@ class PlayerNavigationTest {
         rule.onNodeWithText("Entertainment", substring = true, useUnmergedTree = true).assertExistsCompat()
         // Rail order: Search, Sports, All channels, Favorites, Recent, News & Sports, Entertainment, Settings.
         // It opens focused on the current category (All channels).
-        Remote.down(4)
+        rule.downUntilFocused("Entertainment")
         Remote.ok()
         rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("channel_panel") }
         Remote.ok() // first channel of "Entertainment"
@@ -178,7 +178,7 @@ class PlayerNavigationTest {
     fun liveTvStopsBehindSettingsAndPlaysAgainOnTheWayBack() {
         assertEquals("Aurora News", current())
         rule.openCategories()
-        Remote.down(5) // Settings, the last entry
+        rule.downUntilFocused("Settings") // the last entry
         Remote.ok()
         rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("settings_screen") }
         rule.waitUntil(5_000) { !graph.player.engine.state.value.isPlaying }
@@ -232,6 +232,24 @@ class PlayerNavigationTest {
     @Test
     fun numberKeysTuneChannel() {
         Remote.press(KeyEvent.KEYCODE_4)
+        rule.waitUntil(5_000) { current() == "Delta Kids" }
+    }
+
+    /** Reddit (r/Tiviate): with "Number favorites 1, 2, 3…" on, in Favorites a number picks the favourite at that place. */
+    @Test
+    fun numberKeysPickTheFavoriteAtThatPlace() {
+        scenario.close()
+        runBlocking {
+            val pid = graph.settings.settings.first().activePlaylistId!!
+            val rows = graph.db.channels().allInPlaylist(pid)
+            graph.db.favorites().toggle(pid, rows.first { it.name == "Delta Kids" }.stableKey, nowMs = 1)
+            graph.db.favorites().toggle(pid, rows.first { it.name == "Cobalt Movies" }.stableKey, nowMs = 2)
+            graph.settings.update { it.copy(numberFavorites = true, lastGroup = "tiviate:favorites") }
+        }
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        rule.waitUntil(15_000) { graph.player.engine.state.value.isPlaying }
+        rule.waitForIdle()
+        Remote.press(KeyEvent.KEYCODE_1) // channel 1 is Aurora News; the 1st favourite is Delta Kids
         rule.waitUntil(5_000) { current() == "Delta Kids" }
     }
 
