@@ -45,9 +45,6 @@ class VideoLayout {
     var spec by mutableStateOf<VideoSpec?>(null)
         private set
 
-    /** A PixelCopy freeze of the outgoing picture is covering the surface (a SurfaceView channel switch). */
-    var freezeHolding by mutableStateOf(false)
-
     fun place(next: VideoSpec) {
         if (spec != next) spec = next
     }
@@ -85,7 +82,6 @@ fun VideoSlot(mode: DisplayMode, zoomPercent: Int, modifier: Modifier = Modifier
 /** The single video surface, drawn under every screen at the place the current screen asked for. */
 @Composable
 fun VideoHost(engine: PlaybackEngine) {
-    val layout = LocalVideoLayout.current
     val spec = LocalVideoLayout.current.spec ?: return
     val playback by engine.state.collectAsStateWithLifecycle()
     // The video's surface type is one setting for every screen: the surface is shared, so guide preview
@@ -115,7 +111,6 @@ fun VideoHost(engine: PlaybackEngine) {
                 .offset { IntOffset(b.left.roundToInt(), b.top.roundToInt()) }
                 .size(with(density) { b.width.toDp() }, with(density) { b.height.toDp() }),
             blackOnSwitch = spec.blackOnSwitch,
-            onFreeze = { layout.freezeHolding = it },
         )
     }
 }

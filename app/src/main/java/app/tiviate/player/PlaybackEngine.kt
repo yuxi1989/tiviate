@@ -64,8 +64,6 @@ interface PlaybackEngine {
         /** A stand-in link from another playlist: no reconnects until it has played once. */
         quick: Boolean = false,
     )
-    /** The UI has pointed the player at the switch's new surface: the new stream may start there. */
-    fun surfaceReady() {}
     fun togglePause()
     fun retryNow()
     fun stop()
@@ -80,13 +78,6 @@ interface PlaybackEngine {
     /** Null turns subtitles off. */
     fun selectText(option: TrackOption?)
     fun bindView(view: PlayerView)
-    /**
-     * Point the player at [view] for a switch. Unlike [bindView], this detaches the previously
-     * bound view first, so Media3 really re-points the video output even when the view still holds
-     * the same player (PlayerView.setPlayer returns early in that case). The detached view keeps its
-     * last frame via setKeepContentOnPlayerReset(true). Safe to call again for the same view.
-     */
-    fun switchView(view: PlayerView) {}
     /** Null for ordinary live channels, which can't be moved through. */
     fun seekInfo(): SeekInfo?
     fun seekTo(positionMs: Long)

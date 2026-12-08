@@ -1169,7 +1169,7 @@ private fun PlayerSection() {
             update { it.copy(audioOffsetMs = listOf(0, 50, 100, 150, 200, 300, 400, 500, -500, -400, -300, -200, -150, -100, -50).after(it.audioOffsetMs)) }
         }
         ToggleRow(t("Black screen while switching channels"), settings.blackOnSwitch, { update { it.copy(blackOnSwitch = !it.blackOnSwitch) } }, tag = "setting_black")
-        Caption(t("Keeps the last picture on screen while switching (some TVs turn green without it); may cost HDR or overlays on others."))
+        Caption(t("Off: the last picture stays until the next channel draws. On: black while it loads."))
         // Swipes need a touch screen; a TV remote has none (review of PR #60).
         if (app.tiviate.ui.LocalFormFactor.current != app.tiviate.ui.FormFactor.TV) {
             ToggleRow(t("Brightness and volume gestures"), settings.touchSideGestures, { update { it.copy(touchSideGestures = !it.touchSideGestures) } }, tag = "setting_touch_gestures")
