@@ -16,7 +16,7 @@ android {
         applicationId = "app.tiviate.cn"
         minSdk = 24
         targetSdk = 35
-        versionCode = 42
+        versionCode = 43
         versionName = "0.8.3-cn.2"
         testInstrumentationRunner = "app.tiviate.TiviateTestRunner"
         // Each instrumented test runs in a fresh process with cleared app data.
