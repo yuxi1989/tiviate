@@ -28,6 +28,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
+/**
+ * Whether [category] counts its channels from 1 instead of showing the playlist's numbers: "Number every group" (GitHub
+ * discussion #56) or "Number favorites" for Favorites alone. All channels keeps the playlist's numbers.
+ */
+fun numbersFromOne(category: Category, eachGroup: Boolean, favorites: Boolean): Boolean =
+    category != Category.All && (eachGroup || (favorites && category == Category.Favorites))
+
 /** What the user is browsing/zapping through. Channels without a group appear only under [All]. */
 sealed interface Category {
     data object All : Category
@@ -116,6 +123,13 @@ class ChannelRepository(
 
     /** The [position]th favourite (from 1) in the list's order: "Number favorites 1, 2, 3…" picks it with the number keys. */
     suspend fun favoriteAt(playlistId: Long, position: Int): ChannelEntity? = list(playlistId, Category.Favorites).getOrNull(position - 1)
+
+    /** The channel at [place] (from 1) in [category], as listed: what a number picks where groups count from 1. */
+    suspend fun channelAt(playlistId: Long, category: Category, place: Int): ChannelEntity? = list(playlistId, category).getOrNull(place - 1)
+
+    /** [channel]'s place (from 1) in [category]; null when it isn't listed there (opened from search, say). */
+    suspend fun placeOf(playlistId: Long, category: Category, channel: ChannelEntity): Int? =
+        orderedIds(playlistId, category).indexOf(channel.id).takeIf { it >= 0 }?.plus(1)
 
     fun groups(playlistId: Long): Flow<List<CategoryRow>> =
         db.channels().categories(playlistId).map { rows -> rows.filter { it.name != null } }.distinctUntilChanged()
@@ -392,26 +406,46 @@ class ChannelRepository(
         }
     }
 
-    /** Channels whose name starts with the typed words, and programmes on now or in the next 3 hours. */
-    suspend fun search(playlistId: Long, text: String, favoritesFirst: Boolean = false): SearchResult {
-        val fts = ftsQuery(text) ?: return SearchResult(emptyList(), emptyList())
+    /**
+     * Channels whose name starts with the typed words, and programmes on now or in the next 3 hours. [channels]: the
+     * channel part already found with [searchChannels] (the screen shows those first).
+     */
+    suspend fun search(playlistId: Long, text: String, favoritesFirst: Boolean = false, channels: List<ChannelEntity>? = null): SearchResult {
+        if (ftsQuery(text) == null) return SearchResult(emptyList(), emptyList())
+        val found = channels ?: searchChannels(playlistId, text, favoritesFirst)
+        return SearchResult(found, emptyList()).withProgrammes(playlistId, text)
+    }
+
+    /** The channel part of [search]: an index lookup, quick on any list; the search screen shows it before the guide's part (GitHub #52). */
+    suspend fun searchChannels(playlistId: Long, text: String, favoritesFirst: Boolean = false): List<ChannelEntity> {
+        val fts = ftsQuery(text) ?: return emptyList()
         var found = db.channels().search(playlistId, fts)
+        // "Play a channel's repeats as its sources": search folds the repeats like the browsing lists do —
+        // one row per channel, the repeats staying out (they remain extra sources of the row kept here).
+        if (repeatsAsSources.first()) found = found.distinctBy { it.stableKey }
         // shortcut: only an index that finds nothing is checked; one missing some channels isn't noticed.
         if (found.isEmpty() && db.channels().visibleNames(playlistId).any { nameMatches(it, text) }) {
             // The index missed channels that are there (GitHub #52: a TV found nothing for "ТНТ"): it is built again.
-            EventLog.note("Search", "the index missed channels, rebuilding it")
+            EventLog.problem("Search", "the index missed channels, rebuilding it")
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { db.openHelper.writableDatabase.execSQL("INSERT INTO channel_fts(channel_fts) VALUES('rebuild')") }
             found = db.channels().search(playlistId, fts)
         }
         // "Favorites first in search" (Settings): a stable sort keeps the match order within each part.
-        val channels = if (!favoritesFirst) found else db.favorites().observeKeys(playlistId).first().toSet().let { favs -> found.sortedByDescending { it.stableKey in favs } }
+        return if (!favoritesFirst) found else db.favorites().observeKeys(playlistId).first().toSet().let { favs -> found.sortedByDescending { it.stableKey in favs } }
+    }
+
+    /** The guide's part of [search]: programmes on now, later this week, and in the archive. */
+    private suspend fun SearchResult.withProgrammes(playlistId: Long, text: String): SearchResult {
         val now = clock()
         val q = text.trim()
         val soon = now + 3 * 3_600_000L
         val day = 86_400_000L
-        val programmes = db.epg().searchProgrammes(q, now, soon, limit = 60)
-        val later = db.epg().searchProgrammes(q, soon, now + 7 * day, limit = 60).filter { it.startMs >= soon }
-        val past = db.epg().searchProgrammes(q, now - 7 * day, now, limit = 120).filter { it.stopMs <= now }
+        // One pass over the guide, nearest to now first: three passes took 15 s on a TV with big guides (GitHub #52), and
+        // the past part took the week's oldest airings, so the latest could be left out.
+        val found = db.epg().searchProgrammes(q, now - 7 * day, now + 7 * day, now, limit = 400)
+        val programmes = found.filter { it.stopMs > now && it.startMs < soon }.sortedBy { it.startMs }.take(60)
+        val later = found.filter { it.startMs >= soon }.sortedBy { it.startMs }.take(60)
+        val past = found.filter { it.stopMs <= now }
         val byRef = chunkedIn((programmes + later + past).map { it.epgRef }.distinct()) { db.channels().byEpgRefs(playlistId, it) }
             .groupBy { it.epgRef }
         // Hidden channels and hidden groups stay out of search, as they do everywhere else (byEpgRefs has visible ones only).

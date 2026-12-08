@@ -181,6 +181,17 @@ class PlayerViewModel(private val graph: AppGraph) : ViewModel() {
     }
 
     /** Previous channel ("last channel"): swaps back and forth between the last two. */
+    /** Up to three channels watched before [except] (the one playing and the previous one), newest first (Reddit). */
+    suspend fun earlierChannels(except: Set<Long>): List<ChannelEntity> {
+        val pid = _playlist.value?.id ?: return emptyList()
+        return repo.list(pid, Category.Recent).filter { it.id !in except }.take(3)
+    }
+
+    fun playEarlier(channel: ChannelEntity) {
+        tune(channel)
+        showBanner()
+    }
+
     fun previousChannel() {
         controller.previous.value?.let { tune(it) } ?: showToast(t("No previous channel yet"))
         showBanner()
@@ -297,6 +308,7 @@ class PlayerViewModel(private val graph: AppGraph) : ViewModel() {
                 siblingCache = emptyList()
             }
         }
+        viewModelScope.launch { controller.notices.collect { showToast(t(it)) } }
         // Switching to another link of the same channel (by hand or after a failure) says so; the siblings
         // are looked up here only for such a switch, never on a normal channel change.
         viewModelScope.launch {
@@ -328,9 +340,10 @@ class PlayerViewModel(private val graph: AppGraph) : ViewModel() {
             val number = numberEntry.commitIfDue(SystemClock.elapsedRealtime())
             _numberText.value = numberEntry.text
             val pid = _playlist.value?.id ?: return@launch
-            // "Number favorites 1, 2, 3…" (Reddit, r/Tiviate): in Favorites a number picks the favourite at that place.
-            val byPlace = _category.value == Category.Favorites && graph.settings.settings.first().numberFavorites
-            val channel = number?.let { if (byPlace) repo.favoriteAt(pid, it) else repo.byNumber(pid, it) }
+            // "Number favorites" / "Number every group" (r/Tiviate, discussion #56): a number picks that place in the group.
+            val s = graph.settings.settings.first()
+            val byPlace = app.tiviate.data.numbersFromOne(_category.value, s.numberEachGroup, s.numberFavorites)
+            val channel = number?.let { if (byPlace) repo.channelAt(pid, _category.value, it) else repo.byNumber(pid, it) }
             if (channel != null) {
                 tune(channel)
                 showBanner()
@@ -394,6 +407,12 @@ class PlayerViewModel(private val graph: AppGraph) : ViewModel() {
             delay(2_000)
             _toast.value = null
         }
+    }
+
+    /** [channel]'s place (from 1) in [category], or null when it isn't listed there. */
+    suspend fun placeOf(category: Category, channel: ChannelEntity): Int? {
+        val pid = _playlist.value?.id ?: return null
+        return repo.placeOf(pid, category, channel)
     }
 
     suspend fun positionOf(category: Category, channel: ChannelEntity): Int {

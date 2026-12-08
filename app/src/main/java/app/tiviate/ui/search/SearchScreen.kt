@@ -68,6 +68,8 @@ import app.tiviate.ui.components.formatTime
 import app.tiviate.ui.player.focusSoon
 import app.tiviate.ui.theme.Tokens
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
@@ -86,6 +88,7 @@ fun SearchScreen(sports: Boolean = false) {
     val nav = LocalNavigator.current
     var text by remember { mutableStateOf("") }
     var result by remember { mutableStateOf(SearchResult(emptyList(), emptyList())) }
+    var searching by remember { mutableStateOf(false) }
     var userAgent by remember { mutableStateOf<String?>(null) }
     val field = remember { FocusRequester() }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -108,8 +111,10 @@ fun SearchScreen(sports: Boolean = false) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val phone = app.tiviate.ui.components.usesBottomSheets()
     val scoresOn by remember { graph.settings.screenSettings.map<app.tiviate.data.AppSettings, Boolean?> { it.sportsScores } }.collectAsStateWithLifecycle(null)
+    // Settings → Sports → Show Sports off: the empty Search leaves the games out too.
+    val sportsShown by remember { graph.settings.screenSettings.map { it.showSports } }.collectAsStateWithLifecycle(graph.settings.latest.showSports)
     // A TV's Search never shows (or asks for) scores.
-    val showBoard = sports || (phone && text.isBlank())
+    val showBoard = sports || (phone && text.isBlank() && sportsShown)
     var day by remember { mutableStateOf(SportsDay.TODAY) }
     var board by remember { mutableStateOf<SportsBoard?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -133,11 +138,11 @@ fun SearchScreen(sports: Boolean = false) {
         userAgent = pid?.let { graph.playlists.get(it)?.userAgent }
     }
     // While on screen (not behind the TV's home screen): the guide's games and the board, again every 30 seconds.
-    LifecycleStartEffect(day, showBoard, reload) {
+    LifecycleStartEffect(day, showBoard, reload, sportsShown) {
         val job = scope.launch {
             while (true) {
                 val pid = graph.settings.settings.first().activePlaylistId
-                games = pid?.let { graph.channels.sports(it) } ?: SportsNow(emptyList(), emptyList())
+                if (sports || sportsShown) games = pid?.let { graph.channels.sports(it) } ?: SportsNow(emptyList(), emptyList())
                 if (showBoard) board = graph.scores.board(pid, day)
                 delay(30_000)
             }
@@ -168,15 +173,20 @@ fun SearchScreen(sports: Boolean = false) {
     // A kids profile (Settings → Profiles): channels of its groups only, no films or series.
     val kids by graph.profiles.kidsOn.collectAsStateWithLifecycle(false)
     LaunchedEffect(text, searchSettings.searchFavoritesFirst, searchSettings.searchLibrary, kids) {
+        searching = text.isNotBlank()
         delay(300) // debounce typing
-        val pid = graph.settings.settings.first().activePlaylistId ?: return@LaunchedEffect
+        val pid = graph.settings.settings.first().activePlaylistId ?: run { searching = false; return@LaunchedEffect }
         userAgent = graph.playlists.get(pid)?.userAgent
-        result = if (text.isBlank()) SearchResult(emptyList(), emptyList()) else graph.channels.search(pid, text, searchSettings.searchFavoritesFirst)
+        // Channels at once, the guide's programmes after: on a TV with big guides those took 15 s, and the channels
+        // waited with them under "Nothing found" (GitHub #52).
+        result = if (text.isBlank()) SearchResult(emptyList(), emptyList()) else SearchResult(graph.channels.searchChannels(pid, text, searchSettings.searchFavoritesFirst), emptyList())
         val q = text.trim()
         titles = if (q.length < 2 || !searchSettings.searchLibrary || kids) emptyList() else {
             graph.db.vod().findMovies(pid, q).map { Triple(it.name, t("Movies"), Screen.MovieDetails(pid, it.streamId) as Screen) } +
                 graph.db.vod().findSeries(pid, q).map { Triple(it.name, t("Series"), Screen.SeriesDetails(pid, it.seriesId)) }
         }
+        if (text.isNotBlank()) result = graph.channels.search(pid, text, searchSettings.searchFavoritesFirst, result.channels)
+        searching = false
     }
 
     // Fullscreen is the player at the root: Sports often sits over the guide, where Back led to the guide (owner, on his TV).
@@ -273,19 +283,17 @@ fun SearchScreen(sports: Boolean = false) {
 
     Box(Modifier.fillMaxSize()) {
     Column(
-        Modifier.fillMaxSize().backgroundWithHole(Tokens.Background, { videoRect.takeIf { current != null } }).testTag(if (sports) "sports_screen" else "search_screen")
+        Modifier.fillMaxSize().backgroundWithHole(Tokens.Background, { videoRect.takeIf { current != null } }).imePadding().testTag(if (sports) "sports_screen" else "search_screen")
             .onPreviewKeyEvent { if (it.type == KeyEventType.KeyDown) moved = true; false }
             // While a dialog is open, the cards behind it can't take the focus.
             .focusProperties { onEnter = { if (choosing != null || menu != null) cancelFocusChange() } }.focusGroup(),
     ) {
     if (phone && current != null) {
-        VideoSlot(app.tiviate.data.DisplayMode.FIT, 100, Modifier.fillMaxWidth().aspectRatio(16f / 9f).testTag("search_video"), onBounds = { videoRect = it })
+        VideoSlot(app.tiviate.data.DisplayMode.FIT, 100, Modifier.fillMaxWidth().heightIn(max = 280.dp).aspectRatio(16f / 9f).testTag("search_video"), onBounds = { videoRect = it })
     }
-    Column(
-        Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(Tokens.SafeMargin)
-            .focusRequester(body).focusRestorer().focusGroup(),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
+    // The title and the field stay put while the results scroll beneath them: after a search scrolled
+    // down, typing again needed scrolling all the way back up to reach the field.
+    Column(Modifier.fillMaxWidth().padding(Tokens.SafeMargin), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         Row(verticalAlignment = Alignment.Top) {
             Text(if (sports) t("Sports") else t("Search"), modifier = Modifier.weight(1f), style = TextStyle(color = Tokens.Text, fontSize = Tokens.TitleSize, fontWeight = FontWeight.SemiBold))
             if (!phone && current != null) {
@@ -310,11 +318,21 @@ fun SearchScreen(sports: Boolean = false) {
         }
         if (!sports) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TvTextField(t("Channel or programme"), text, { text = it }, Modifier.weight(1f).focusRequester(field), tag = "search_field", hint = t("Type a name…"), keyboardType = KeyboardType.Text)
+                TvTextField(
+                    t("Channel or programme"), text, { text = it }, Modifier.weight(1f).focusRequester(field),
+                    tag = "search_field", hint = t("Type a name…"), keyboardType = KeyboardType.Text,
+                    onSearch = { }, clearable = true,
+                )
                 // Voice search, where the device has a speech recognizer (many Fire TVs don't: the button stays away there).
                 if (canSpeak) app.tiviate.ui.components.ActionButton(t("Voice search"), { runCatching { listen.launch(speech) } }, tag = "search_voice", icon = androidx.compose.material.icons.Icons.Rounded.Mic)
             }
         }
+    }
+    Column(
+        Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = Tokens.SafeMargin).padding(bottom = Tokens.SafeMargin)
+            .focusRequester(body).focusRestorer().focusGroup(),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
+    ) {
         // Recent searches under the empty field: OK fills it in.
         if (!sports && text.isBlank() && searchSettings.searchHistoryOn && searchSettings.recentSearches.isNotEmpty()) {
             androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -344,7 +362,7 @@ fun SearchScreen(sports: Boolean = false) {
                 }
             }
         }
-        if (sports || text.isBlank()) {
+        if (sports || (text.isBlank() && sportsShown)) {
             val found = games
             val secondary = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.BodySize)
             val withBoard = showBoard && scoresOn == true
@@ -381,7 +399,7 @@ fun SearchScreen(sports: Boolean = false) {
         }
 
         if (text.isNotBlank() && result.channels.isEmpty() && result.programmes.isEmpty() && result.later.isEmpty() && result.archive.isEmpty() && titles.isEmpty()) {
-            Text(tf("Nothing found for “%s”", text), style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.BodySize))
+            Text(if (searching) t("Searching…") else tf("Nothing found for “%s”", text), modifier = Modifier.testTag("search_status"), style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.BodySize))
         }
         if (result.channels.isNotEmpty()) {
             Section(t("Channels")) {
@@ -405,6 +423,11 @@ fun SearchScreen(sports: Boolean = false) {
                 }
             }
         }
+        // The channel query stops at 50 matches; say so instead of silently cutting the rest off.
+        if (result.channels.size >= 50) Text(
+            tf("Showing the first %d channel matches — type more of the name to narrow them", result.channels.size),
+            style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize),
+        )
         ProgrammeSection(t("On now & next"), result.programmes, "search_programme", withDay = false) { play(it.channel) }
         ProgrammeSection(t("Later this week"), result.later, "search_later", withDay = true, onClick = ::remind)
         ProgrammeSection(t("Catch-up"), result.archive, "search_archive", withDay = true, onClick = ::playArchive)

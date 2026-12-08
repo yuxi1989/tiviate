@@ -178,8 +178,13 @@ class Reconnector(
         if (!waiting && watchdog.onSample(nowMs, isPlaying, isBuffering, positionMs)) onIssue(PlaybackIssue.NO_CONNECTION, STALL_DETAIL)
     }
 
-    fun onIssue(issue: PlaybackIssue, detail: String?) {
-        val delay = if (quick) null else issue.retry.nextDelay(attempt)
+    /**
+     * [played]: the link played a moment ago. "Not found" then is a hiccup at the provider, not a dead channel: it gets the
+     * full schedule (TOX3 report #70, playback "freezing" while the server answered 404 for a few seconds).
+     */
+    fun onIssue(issue: PlaybackIssue, detail: String?, played: Boolean = false) {
+        val retry = if (played && issue == PlaybackIssue.CHANNEL_UNAVAILABLE) RetryPolicy() else issue.retry
+        val delay = if (quick) null else retry.nextDelay(attempt)
         if (delay == null) {
             waiting = false
             giveUp(issue, detail)
@@ -215,4 +220,10 @@ object StreamFallback {
     fun worthTrying(issue: PlaybackIssue, alreadyTried: Boolean): Boolean = !alreadyTried && issue in setOf(
         PlaybackIssue.CHANNEL_UNAVAILABLE, PlaybackIssue.UNSUPPORTED_FORMAT, PlaybackIssue.UNKNOWN,
     )
+
+    /**
+     * An archive's next form (another link for the same programme) can be on another server: a "denied" or an
+     * unreachable host from the first says nothing about it (GitHub #31). Only a busy account stays busy.
+     */
+    fun nextFormWorthTrying(issue: PlaybackIssue): Boolean = issue != PlaybackIssue.ACCOUNT_BUSY
 }

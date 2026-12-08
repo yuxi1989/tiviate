@@ -104,6 +104,9 @@ fun GuideScreen() {
     var initialised by remember(category) { mutableStateOf(false) }
     LaunchedEffect(ready) { if (!ready) initialised = false }
     var details by remember { mutableStateOf<FocusBlock?>(null) }
+    // Opened from the playing video: Back returns to it instead of asking to exit (GitHub #63).
+    val backToVideo = remember { GuideLaunch.fromVideo }
+    LaunchedEffect(Unit) { GuideLaunch.fromVideo = false }
     // Back from Movies & Series (opened from the menu) comes back to the menu, on Movies & Series (a viewer's email).
     var side by remember { mutableStateOf(if (GuideLaunch.menuOnLibrary) SideNav.RAIL else SideNav.GRID) }
     var railStart by remember { mutableStateOf(if (GuideLaunch.menuOnLibrary) RailItem.LIBRARY else RailItem.TV) }
@@ -225,7 +228,8 @@ fun GuideScreen() {
     // hold just stops (a single Up there goes to the tabs, but a hold shouldn't jump into them).
     val guideHold = remember { HoldStepper { delta ->
         val rows = items.itemCount
-        if (delta < 0 && state.row == 0) return@HoldStepper
+        // An empty group (or the list still loading): nothing to step through (95 crash reports, 0.8.0).
+        if (rows == 0 || (delta < 0 && state.row == 0)) return@HoldStepper
         state.keepUpWith(System.currentTimeMillis(), rowProgrammes(state.row))
         state.moveRow(delta, rows, rowProgrammes((state.row + delta).coerceIn(0, rows - 1)))
         keepRowVisible()
@@ -408,7 +412,9 @@ fun GuideScreen() {
             // Moved back (or ahead) in time: Back returns to what is on now first.
             !state.followsNow -> { state.backToNow(System.currentTimeMillis(), rowProgrammes(state.row)); tick++ }
             // Opened from the player (Right key, "TV guide"): Back goes back to the picture, not out of the app.
-            nav.canGoBack -> nav.back()
+            backToVideo || nav.canGoBack -> nav.back()
+            // "Back in the TV guide returns to the channel" (Settings, GitHub #63): Back goes between the video and the guide.
+            settings.guideBackToVideo && current != null -> nav.replaceAll(app.tiviate.ui.Screen.Player)
             !settings.confirmExit || System.currentTimeMillis() - lastBackAt < 2_000 -> activity?.finish()
             else -> {
                 lastBackAt = System.currentTimeMillis()
@@ -449,7 +455,7 @@ fun GuideScreen() {
                     onSettings = { side = SideNav.GRID; nav.push(Screen.Settings) },
                     onLibrary = if (libraryCount > 0 && !kids) ({ side = SideNav.GRID; GuideLaunch.menuOnLibrary = true; nav.push(Screen.Library) }) else null,
                     onRecordings = { side = SideNav.GRID; nav.push(Screen.Recordings) },
-                    onSports = if (hasGuide || settings.sportsScores) ({ side = SideNav.GRID; nav.push(Screen.Sports) }) else null,
+                    onSports = if (settings.showSports && (hasGuide || settings.sportsScores)) ({ side = SideNav.GRID; nav.push(Screen.Sports) }) else null,
                     profileName = if (settings.profiles) activeProfile?.name ?: t("Profiles") else null,
                     onProfile = { graph.askProfile.value = true },
                     focusFirst = railStart,
@@ -490,8 +496,10 @@ fun GuideScreen() {
             .testTag("guide_screen"),
     ) {
         // Top: live preview of the playing channel and details of the focused programme.
-        Row(Modifier.fillMaxWidth().weight(0.4f).padding(start = Tokens.SafeMargin, end = Tokens.SafeMargin, top = 24.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-            if (!settings.guideOverlay) Box(Modifier.fillMaxHeight().aspectRatio(16f / 9f), contentAlignment = Alignment.Center) {
+        // "Smaller video preview in the TV guide" leaves more rows of the guide in view (Reddit, 5 Dec 2026).
+        val top = if (settings.guideSmallPreview) 0.25f else 0.4f
+        Row(Modifier.fillMaxWidth().weight(top).padding(start = Tokens.SafeMargin, end = Tokens.SafeMargin, top = 24.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+            if (!settings.guideOverlay) Box(Modifier.fillMaxHeight().aspectRatio(16f / 9f).testTag("guide_preview"), contentAlignment = Alignment.Center) {
                 val playback by graph.player.engine.state.collectAsStateWithLifecycle()
                 VideoSlot(DisplayMode.FIT, 100, Modifier.fillMaxSize(), onBounds = { previewRect = it })
                 when {
@@ -507,32 +515,42 @@ fun GuideScreen() {
             val focusedChannel = withTick(tick) { if (listView) listChannel else channelAt(state.row) }
             withTick(tick) {
                 val listed = listProgrammes.getOrNull(listIndex)?.takeIf { listView }
-                FocusDetails(listed?.let { FocusBlock(it.startMs, it.stopMs, it) } ?: state.focused.takeIf { !listView }, focusedChannel?.name, now, Modifier.weight(1f))
+                FocusDetails(listed?.let { FocusBlock(it.startMs, it.stopMs, it) } ?: state.focused.takeIf { !listView }, focusedChannel?.name, now, Modifier.weight(1f), description = !settings.guideSmallPreview)
             }
             Clock(TextStyle(color = Tokens.Text, fontSize = Tokens.HeadingSize, fontWeight = FontWeight.Medium))
         }
 
         BoxWithConstraints(
-            Modifier.fillMaxWidth().weight(0.6f).padding(horizontal = 12.dp)
+            Modifier.fillMaxWidth().weight(1f - top).padding(horizontal = 12.dp)
                 // One holder takes the keys for the grid and "This channel" alike (the guide's own key handling).
                 .focusRequester(gridFocus).focusable().onKeyEvent { handleKey(it.nativeKeyEvent) },
         ) {
             val stripWidth = maxWidth - GUIDE_CHANNEL_WIDTH
             val viewStart = withTick(tick) { state.viewStartMs }
             Column(Modifier.fillMaxSize()) {
-                GuideTabs(listView, tabsFocused)
+                // Clicks (an air mouse, a tablet): a tab does what Left and Right do on the tabs; a programme is picked, a second click is OK.
+                GuideTabs(listView, tabsFocused) { list ->
+                    if (!list) listView = false else if (!listView) openList(current ?: channelAt(state.row))
+                    tabsFocused = false
+                    tick++
+                }
                 if (listView) {
-                    ChannelProgrammes(listChannel, listProgrammes, now, listIndex.takeIf { !tabsFocused }, programmeList, guessCatchup = settings.catchupGuess, modifier = Modifier.fillMaxSize())
+                    ChannelProgrammes(listChannel, listProgrammes, now, listIndex.takeIf { !tabsFocused }, programmeList, guessCatchup = settings.catchupGuess, modifier = Modifier.fillMaxSize()) { p ->
+                        val i = listProgrammes.indexOf(p)
+                        if (i == listIndex && !tabsFocused) listChannel?.let { okOn(it, FocusBlock(p.startMs, p.stopMs, p)) } else listIndex = i
+                        tabsFocused = false
+                        tick++
+                    }
                     return@Column
                 }
                 GuideHeader(viewStart, state.windowMs, state.slotMs, stripWidth, dayLabel(viewStart, now) + "  ·  " + categoryLabel(category))
-                // Touch screens (a tablet held sideways): drag sideways through time, up and down through channels.
-                val touchable = app.tiviate.ui.LocalFormFactor.current != app.tiviate.ui.FormFactor.TV
+                // Touch screens (a tablet held sideways) and pointers (an air mouse on a TV box, TOX3 report #70; TVs once
+                // ignored them): drag sideways through time, up and down through channels; a click picks, a second plays.
                 val stripPx = with(androidx.compose.ui.platform.LocalDensity.current) { stripWidth.toPx() }
                 val channelPx = with(androidx.compose.ui.platform.LocalDensity.current) { GUIDE_CHANNEL_WIDTH.toPx() }
                 Box(
                     Modifier.fillMaxSize().then(
-                        if (!touchable) Modifier else Modifier.pointerInput(stripPx) {
+                        Modifier.pointerInput(stripPx) {
                             var pending = 0f
                             detectHorizontalDragGestures(onDragEnd = { pending = 0f }) { change, dx ->
                                 change.consume()
@@ -553,7 +571,6 @@ fun GuideScreen() {
                     val windowMs = state.windowMs
                     LazyColumn(
                         state = listState,
-                        userScrollEnabled = touchable,
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         items(count = items.itemCount, key = { i -> channelAt(i)?.id ?: -i.toLong() - 1 }, contentType = { "row" }) { i ->
@@ -562,11 +579,12 @@ fun GuideScreen() {
                             val rowList = channel?.epgRef?.let { vm.programmes[it] }.orEmpty()
                             val empty = remember(rowList, viewStart, windowMs) { state.emptyBlocks(rowList, viewStart, viewStart + windowMs) }
                             Box(
-                                if (!touchable) Modifier else Modifier.pointerInput(i, viewStart, rowList) {
+                                Modifier.pointerInput(i, viewStart, rowList) {
                                     // A tap selects the programme under the finger; tapping it again plays (like OK).
                                     detectTapGestures { pos ->
                                         val at = viewStart + ((pos.x - channelPx).coerceAtLeast(0f) / stripPx * windowMs).toLong()
                                         val block = state.blockAt(rowList, at)
+                                        tabsFocused = false
                                         if (i == state.row && state.focused == block) onOk() else { state.tapAt(i, at, rowList); tick++ }
                                     }
                                 },
@@ -585,6 +603,7 @@ fun GuideScreen() {
                                 highlight = settings.guideHighlight,
                                 reminders = reminders,
                                 guessCatchup = settings.catchupGuess,
+                                number = if (app.tiviate.data.numbersFromOne(category, settings.numberEachGroup, settings.numberFavorites)) i + 1 else null,
                             )
                             }
                         }
@@ -618,7 +637,8 @@ internal fun dayLabel(ms: Long, now: Long): String = when {
 }
 
 @Composable
-private fun FocusDetails(block: FocusBlock?, channelName: String?, now: Long, modifier: Modifier) {
+/** [description]: off beside the smaller preview, where not even one line of it fits. */
+private fun FocusDetails(block: FocusBlock?, channelName: String?, now: Long, modifier: Modifier, description: Boolean = true) {
     val p = block?.programme
     Row(modifier.fillMaxHeight(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -633,7 +653,7 @@ private fun FocusDetails(block: FocusBlock?, channelName: String?, now: Long, mo
                     }
                 }
             }
-            p?.description?.let { Text(it, maxLines = 4, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Text, fontSize = Tokens.CaptionSize)) }
+            p?.description?.takeIf { description }?.let { Text(it, maxLines = 4, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Text, fontSize = Tokens.CaptionSize)) }
         }
         p?.iconUrl?.let { url ->
             RemoteImage(url, contentScale = ContentScale.Crop, modifier = Modifier.width(240.dp).aspectRatio(16f / 9f).background(Tokens.Raised, Tokens.SmallShape))
@@ -662,6 +682,9 @@ private fun ProgrammeDetailsDialog(block: FocusBlock, onClose: () -> Unit) {
 /** A one-shot request from the player: open the guide on this channel's archive ("This channel", what aired last). */
 object GuideLaunch {
     var archiveOf: String? = null
+    /** The guide was opened from the playing video (not by backing out of it): Back returns there. */
+    var fromVideo = false
+
     /** Movies & Series was opened from the side menu: coming back opens the menu on it. */
     var menuOnLibrary = false
 }

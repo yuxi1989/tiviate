@@ -6,6 +6,7 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -15,11 +16,20 @@ class TiviateApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        // The language table's state is made here, before any screen draws: made first by a background thread (a restore)
+        // while a screen was drawing, reading it closed Tiviate ("created after the snapshot was taken", restore tests).
+        app.tiviate.ui.I18n.current
         app.tiviate.data.Logs.keepCrashes(this)
         app.tiviate.data.EventLog.init(this)
         graph = AppGraph(this)
         // Owner (0.7.7): useful features on by default, also for earlier installs, once.
         graph.appScope.launch(kotlinx.coroutines.Dispatchers.IO) { graph.settings.turnOnNewDefaults() }
+        // Problems Tiviate notices go to the developer when the viewer turned automatic reports on (Settings → About).
+        app.tiviate.data.EventLog.onProblem = { note ->
+            graph.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                if (graph.settings.settings.first().autoCrashReports) app.tiviate.data.Reports.sendProblem(this@TiviateApp, graph.http, note)
+            }
+        }
         // "Logos folder": its pictures are read at start and whenever another folder is picked.
         graph.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             graph.settings.settings.map { it.logoFolder }.distinctUntilChanged().collect { app.tiviate.ui.components.LocalLogos.index(this@TiviateApp, it) }

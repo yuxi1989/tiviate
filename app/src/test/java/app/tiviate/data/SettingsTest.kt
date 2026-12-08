@@ -15,6 +15,15 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class SettingsTest {
 
+    /** Crash report (0.8.0, an H96 box with a full disk): a setting that can't be saved is lost, not the app. */
+    @Test
+    fun aSettingThatCantBeSavedDoesNotCloseTiviate() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val notAFolder = File(context.filesDir, "plain-file-${System.nanoTime()}").apply { writeText("x") }
+        val store = SettingsStore.forFile(File(notAFolder, "settings.preferences_pb")) // can't be written
+        store.update { it.copy(numberEachGroup = true) } // must not throw
+    }
+
     /** Owner (0.7.7): features most viewers never find in Settings are on, also on earlier installs, once. */
     @Test
     fun usefulFeaturesAreOnAlsoForEarlierInstallsOnce() = runBlocking {
@@ -36,6 +45,20 @@ class SettingsTest {
         earlier.update { it.copy(downloads = false) } // the viewer turns one off again
         earlier.turnOnNewDefaults()
         assertFalse("not turned on twice", earlier.settings.first().downloads)
+    }
+
+    /**
+     * Reddit (Cool_Preference4053, 7 Dec 2026): Settings drew its switches from the defaults first and the saved values a
+     * moment later. The store remembers what it read last, for a screen's first frame.
+     */
+    @Test
+    fun theLatestSettingsReadAreAtHandForAScreensFirstFrame() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val store = SettingsStore.forFile(File(context.filesDir, "settings-latest-${System.nanoTime()}.preferences_pb"))
+        store.update { it.copy(playInSettings = true, confirmExit = false) }
+        store.settings.first()
+        assertTrue(store.latest.playInSettings)
+        assertTrue(!store.latest.confirmExit)
     }
 
     @Test
@@ -181,6 +204,10 @@ class SettingsTest {
         val store = SettingsStore.forFile(File(context.filesDir, "settings-sp-${System.nanoTime()}.preferences_pb"))
         val d = store.settings.first()
         assertFalse("nothing is asked of ESPN until turned on", d.sportsScores)
+        assertTrue("Sports shows until the viewer turns it off", d.showSports)
+        store.update { it.copy(showSports = false) }
+        assertFalse("off stays off", store.settings.first().showSports)
+        store.update { it.copy(showSports = true) }
         assertNull("the country's leagues until the viewer picks", d.sportsLeagues)
         assertEquals(emptySet<String>(), d.sportsTeams)
 

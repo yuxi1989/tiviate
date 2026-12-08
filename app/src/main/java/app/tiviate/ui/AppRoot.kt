@@ -138,7 +138,13 @@ fun AppRoot() {
     val videoLayout = remember { app.tiviate.ui.player.VideoLayout() }
     // Each screen fades in quickly; the video under it never moves layers, so this stays cheap.
     val fade = remember { androidx.compose.animation.core.Animatable(1f) }
-    LaunchedEffect(nav.current) { fadeInScreen(fade, app.tiviate.ui.theme.ThemeState.animations) }
+    // No fade into Settings with the channel playing: the half-drawn screen let the picture show through where the
+    // previous screen had it, until Settings moved it into its corner (Reddit, Cool_Preference4053).
+    // The screen as drawn: read again inside the effect, the list could be empty by then (a restore), and that closed Tiviate.
+    val shown = nav.current
+    LaunchedEffect(shown) {
+        fadeInScreen(fade, app.tiviate.ui.theme.ThemeState.animations && !(shown == Screen.Settings && graph.settings.latest.playInSettings))
+    }
     CompositionLocalProvider(LocalNavigator provides nav, app.tiviate.ui.player.LocalVideoLayout provides videoLayout, LocalFormFactor provides formFactor) {
         Box(Modifier.fillMaxSize().background(Tokens.Background)) {
             app.tiviate.ui.player.VideoHost(graph.player.engine)
@@ -193,7 +199,7 @@ fun AppRoot() {
             // Tiviate closed with a crash last time: offer to send the report, once (an imd-tv idea, 0.7.4).
             val appContext = androidx.compose.ui.platform.LocalContext.current
             var crashOffer by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(app.tiviate.data.Logs.lastCrash(appContext.filesDir) != null) }
-            // "Send crash reports automatically" (Settings → About): no question, the report goes by itself.
+            // "Send crash and problem reports automatically" (Settings → About): no question, the report goes by itself.
             LaunchedEffect(Unit) {
                 if (crashOffer && app.tiviate.data.Reports.available && graph.settings.settings.first().autoCrashReports) {
                     crashOffer = false
@@ -240,7 +246,7 @@ fun AppRoot() {
                 is Screen.ManageLibraryGroups -> app.tiviate.ui.organise.ManageLibraryGroupsScreen(screen.playlistId, screen.series)
                 Screen.OptionCards -> app.tiviate.ui.organise.OptionCardsScreen()
                 Screen.RemoteButtonSettings -> app.tiviate.ui.organise.RemoteButtonsScreen()
-                Screen.Settings -> SettingsScreen()
+                Screen.Settings -> SettingsScreen(playInSettings)
                 Screen.Library -> app.tiviate.ui.library.LibraryScreen()
                 is Screen.Person -> app.tiviate.ui.library.PersonScreen(screen.playlistId, screen.personId)
                 is Screen.LibraryAll -> app.tiviate.ui.library.LibraryAllScreen(screen.series, screen.category, screen.all, screen.newest)
@@ -274,7 +280,7 @@ fun AppRoot() {
                             crashOffer = false
                             graph.appScope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { app.tiviate.data.Reports.send(appContext, graph.http, "crash", "") } }
                         } else null,
-                        if (app.tiviate.data.Reports.available) app.tiviate.ui.player.Choice(t("Always send crash reports"), false) {
+                        if (app.tiviate.data.Reports.available) app.tiviate.ui.player.Choice(t("Always send crash and problem reports"), false) {
                             crashOffer = false
                             graph.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                 graph.settings.update { it.copy(autoCrashReports = true) }

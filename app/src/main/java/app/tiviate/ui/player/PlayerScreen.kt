@@ -174,22 +174,29 @@ fun PlayerScreen() {
     }
 
     // The TV guide, or the channel list when the viewer turned the guide off.
-    fun openGuide() { if (settings.guideScreen) nav.push(Screen.Guide) else openPanel(categories = false) }
+    // Opened from the video (Right, the Guide key, a card or button): Back in the guide comes back here (GitHub #63).
+    fun openGuide() { if (settings.guideScreen) { app.tiviate.ui.guide.GuideLaunch.fromVideo = true; nav.push(Screen.Guide) } else openPanel(categories = false) }
 
     // The player options: the cards in the options row, and the actions remote buttons can be given (Settings → Remote buttons).
+    // Reddit (AXO831): the channels watched before the previous one, as cards after it (shown and hidden with it).
+    val earlier by androidx.compose.runtime.produceState(emptyList<app.tiviate.data.db.ChannelEntity>(), current?.id, overlay == Overlay.Options) {
+        value = vm.earlierChannels(setOfNotNull(current?.id, graph.player.previous.value?.id))
+    }
+
     fun optionItems(subtitle: String): List<OptionItem> {
         fun pick(tag: String, kind: PickerKind) { vm.lastOptionTag = tag; vm.open(Overlay.Picker(kind)) }
         val ch = current
         return listOfNotNull(
             OptionItem("option_channels", t("Channels"), null) { vm.lastOptionTag = "option_channels"; openPanel(categories = false) },
-            if (settings.guideScreen) OptionItem("option_guide", t("TV guide"), null) { vm.close(); nav.push(Screen.Guide) } else null,
+            if (settings.guideScreen) OptionItem("option_guide", t("TV guide"), null) { vm.close(); openGuide() } else null,
             // Phones: a tap opens this menu straight away (GitHub #48), so leaving fullscreen is one of its first cards.
             if (phoneFullscreen) OptionItem("option_exit_fullscreen", t("Exit fullscreen"), null) { vm.close(); leaveFullscreen() } else null,
             // TVs: the same way out, also for touch screens in the TV layout that have no Back key (discussion #43).
-            if (!phoneFullscreen) OptionItem("option_exit", t("Exit Tiviate"), null) { (context as? Activity)?.finish() } else null,
+            // On every layout: a car box with a small screen counts as a phone and has no Back key (discussion #43).
+            OptionItem("option_exit", t("Exit Tiviate"), null) { (context as? Activity)?.finish() },
             // The channel's archive in one step (GitHub #16): the guide's "This channel" list, on what aired last.
             ch?.takeIf { settings.guideScreen && !phoneFullscreen && app.tiviate.core.catchup.Catchup.supported(app.tiviate.core.catchup.Catchup.effectiveType(it.catchupType, it.catchupSource, settings.catchupGuess), it.catchupSource) }?.let { c ->
-                OptionItem("option_archive", t("Archive"), null) { vm.close(); app.tiviate.ui.guide.GuideLaunch.archiveOf = c.stableKey; nav.push(Screen.Guide) }
+                OptionItem("option_archive", t("Archive"), null) { vm.close(); app.tiviate.ui.guide.GuideLaunch.archiveOf = c.stableKey; app.tiviate.ui.guide.GuideLaunch.fromVideo = true; nav.push(Screen.Guide) }
             },
             OptionItem("option_playpause", if (playback.isPaused) t("Play") else t("Pause"), if (playback.isPaused) t("Paused") else if (catchup != null) t("Catch-up") else t("Live")) {
                 vm.lastOptionTag = "option_playpause"
@@ -204,6 +211,9 @@ fun PlayerScreen() {
             graph.player.previous.value?.let { prev ->
                 OptionItem("option_previous", t("Previous channel"), prev.name) { vm.lastOptionTag = "option_previous"; vm.close(); vm.previousChannel() }
             },
+            *earlier.mapIndexed { i, c ->
+                OptionItem("option_recent_${i + 1}", t("Recent"), c.name) { vm.lastOptionTag = "option_recent_${i + 1}"; vm.close(); vm.playEarlier(c) }
+            }.toTypedArray(),
             OptionItem("option_subtitles", t("Subtitles"), subtitle) { pick("option_subtitles", PickerKind.SUBTITLES) },
             OptionItem("option_audio_sync", t("Audio sync"), audioSyncLabel(settings.audioOffsetMs)) { pick("option_audio_sync", PickerKind.AUDIO_SYNC) },
             OptionItem("option_pip", t("Picture-in-picture"), null) {
@@ -469,15 +479,55 @@ fun PlayerScreen() {
             }
             .pointerInput(Unit) {
                 var total = 0f
+                // Side gestures (phones/tablets, off by default): like mainstream video apps, the outer
+                // quarters of the screen change brightness (left) / volume (right) on a vertical swipe;
+                // the middle of the screen keeps zapping.
+                val activity = context as? Activity
+                val audio = activity?.getSystemService(android.media.AudioManager::class.java)
+                val metrics = context.resources.displayMetrics
+                var zone = 0 // 0 = zap, -1 = brightness, 1 = volume
+                var startBrightness = 0f
+                var startVolume = 0
+                var lastVolume = -1
                 detectVerticalDragGestures(
-                    onDragStart = { total = 0f },
+                    onDragStart = { pos ->
+                        total = 0f
+                        zone = when {
+                            settings.touchSideGestures && pos.x < metrics.widthPixels / 4f -> -1
+                            settings.touchSideGestures && pos.x > metrics.widthPixels * 3f / 4f -> 1
+                            else -> 0
+                        }
+                        if (zone == -1 && activity != null) {
+                            startBrightness = activity.window.attributes.screenBrightness.takeIf { it >= 0f } ?: 0.5f
+                        }
+                        if (zone == 1 && audio != null) {
+                            startVolume = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                            lastVolume = startVolume
+                        }
+                    },
                     onDragEnd = {
-                        if (abs(total) > 120f) {
+                        if (zone == 0 && abs(total) > 120f) {
                             haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.GestureThresholdActivate)
                             vm.zap(forward = total < 0)
                         }
                     },
-                ) { _, dy -> total += dy }
+                ) { _, dy ->
+                    when (zone) {
+                        -1 -> if (activity != null) {
+                            val v = (startBrightness - dy / metrics.heightPixels * 0.6f).coerceIn(0.02f, 1f)
+                            activity.window.attributes = activity.window.attributes.apply { screenBrightness = v }
+                        }
+                        1 -> if (audio != null) {
+                            val max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                            val v = (startVolume - dy / metrics.heightPixels * max).toInt().coerceIn(0, max)
+                            if (v != lastVolume) {
+                                lastVolume = v
+                                audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, v, android.media.AudioManager.FLAG_SHOW_UI)
+                            }
+                        }
+                        else -> total += dy
+                    }
+                }
             },
     ) {
         val channelKey = current?.let { "${it.playlistId}:${it.stableKey}" }
@@ -502,8 +552,23 @@ fun PlayerScreen() {
                 style = androidx.compose.ui.text.TextStyle(color = Tokens.Danger, fontSize = Tokens.CaptionSize, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
             )
         }
+        // Watching a catch-up: with no overlay up, a catch-up looks exactly like live. A badge in the
+        // corner opposite the REC one says which one it is.
+        if (catchup != null && inFullscreen) {
+            androidx.tv.material3.Text(
+                // On a dark backing: grey text alone vanished on bright pictures (checked on screen).
+                t("Catch-up"), modifier = Modifier.align(Alignment.TopEnd).padding(28.dp)
+                    .background(Color.Black.copy(alpha = 0.6f), Tokens.SmallShape).padding(horizontal = 10.dp, vertical = 4.dp).testTag("catchup_badge"),
+                style = androidx.compose.ui.text.TextStyle(color = Tokens.Text, fontSize = Tokens.CaptionSize, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+            )
+        }
 
         val bannerChannel = pending ?: current
+        // Groups that count from 1 (discussion #56): the banner and the options show the channel's place there too.
+        val fromOne = app.tiviate.data.numbersFromOne(category, settings.numberEachGroup, settings.numberFavorites)
+        val bannerPlace by androidx.compose.runtime.produceState<Int?>(null, bannerChannel?.id, category, fromOne) {
+            value = bannerChannel?.takeIf { fromOne }?.let { vm.placeOf(category, it) }
+        }
         when (val o = overlay) {
             Overlay.None -> Unit
             // Left: this channel's own programmes, ready to be watched again.
@@ -557,6 +622,8 @@ fun PlayerScreen() {
                         }
                             ?: if (settings.showPlaylistAndGroup) listOfNotNull(playlist?.name, it.groupName).joinToString("  ·  ") else null,
                         above = { SeekBar(engine, interactive = false, span = catchup?.let { it.startMs to it.stopMs }) },
+                        inCatchup = catchup != null,
+                        number = bannerPlace,
                     )
                 }
             }
@@ -567,10 +634,10 @@ fun PlayerScreen() {
                     category = category,
                     current = current,
                     categoriesFocused = o.categoriesFocused,
-                    railEntries = remember(groups, playlists, playlist?.id, customGroups, settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, hasGuide, settings.sportsScores, settings.favoritesOnly, settings.showCatchupGroup) {
+                    railEntries = remember(groups, playlists, playlist?.id, customGroups, settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, hasGuide, settings.sportsScores, settings.showSports, settings.favoritesOnly, settings.showCatchupGroup) {
                         railEntries(
                             groups, playlists, playlist?.id, customGroups,
-                            settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, sports = hasGuide || settings.sportsScores, favoritesOnly = settings.favoritesOnly, showCatchup = settings.showCatchupGroup,
+                            settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, sports = settings.showSports && (hasGuide || settings.sportsScores), favoritesOnly = settings.favoritesOnly, showCatchup = settings.showCatchupGroup,
                         )
                     },
                     onRowMenu = { ch -> sheet = SheetTarget(ch.playlistId, ch, category) },
@@ -579,7 +646,7 @@ fun PlayerScreen() {
                     favorites = favorites,
                     nowNext = vm.nowNext,
                     showNumbers = settings.showChannelNumbers,
-                    numberFromOne = settings.numberFavorites && category == Category.Favorites,
+                    numberFromOne = fromOne,
                     showProgramme = settings.listShowProgramme,
                     showDescription = settings.listShowDescription,
                     initialIndex = panelIndex,
@@ -642,7 +709,9 @@ fun PlayerScreen() {
                     requestInfo = { ref -> vm.loadNowNext(listOf(ref)) },
                     onUse = { vm.lastOptionTag = it },
                     top = { SeekBar(engine, onUse = { lastInputAt = SystemClock.uptimeMillis() }, span = catchup?.let { it.startMs to it.stopMs }) },
-                    options = optionItems(subtitle).filter { it.tag !in settings.hiddenOptionCards }
+                    inCatchup = catchup != null,
+                    number = bannerPlace.takeIf { ch?.id == bannerChannel?.id },
+                    options = optionItems(subtitle).filter { (if (it.tag.startsWith("option_recent_")) "option_previous" else it.tag) !in settings.hiddenOptionCards }
                         .sortedBy { optionOrder(settings.optionCards, it.tag) },
                 )
             }
@@ -678,7 +747,8 @@ fun PlayerScreen() {
                         val tracks = remember(o, playback.channelKey) { engine.textTracks() }
                         ChoiceDialog(
                             title = t("Subtitles"),
-                            choices = listOf(
+                            // No tracks: say so, rather than a lone "Off" that can't be changed (Reddit, 5 Dec 2026).
+                            choices = if (tracks.isEmpty()) emptyList() else listOf(
                                 Choice(t("Off"), tracks.none { it.selected }) {
                                     engine.selectText(null)
                                     if (settings.subtitlesForAll) save { it.copy(subtitlesForAll = false) }
@@ -695,6 +765,7 @@ fun PlayerScreen() {
                                 val lang = tracks.firstOrNull { it.selected }?.language
                                 save { it.copy(subtitlesForAll = on, preferredTextLanguage = if (on) lang ?: it.preferredTextLanguage else it.preferredTextLanguage) }
                             },
+                            empty = t("This channel sends no subtitles."),
                             tag = "track_dialog", onDismiss = { done() },
                         )
                     }
@@ -872,7 +943,8 @@ fun audioSyncLabel(ms: Int): String = when {
  * right after TV guide (GitHub #48); unknown cards go last.
  */
 internal fun optionOrder(order: List<String>, tag: String): Double {
-    val after = mapOf("option_live" to "option_playpause", "option_exit_fullscreen" to "option_guide")[tag]
+    val recent = tag.removePrefix("option_recent_").toIntOrNull() // the earlier channels follow "Previous channel"
+    val after = if (recent != null) "option_previous" else mapOf("option_live" to "option_playpause", "option_exit_fullscreen" to "option_guide")[tag]
     val i = order.indexOf(after ?: tag)
-    return if (i < 0) Double.MAX_VALUE else i + if (after != null) 0.5 else 0.0
+    return if (i < 0) Double.MAX_VALUE else i + if (after != null) 0.5 + (recent ?: 0) / 10.0 else 0.0
 }

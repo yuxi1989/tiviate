@@ -2,6 +2,7 @@ package app.tiviate.ui.player
 
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,7 +58,8 @@ fun ChoiceDialog(
     // Focus once the choices are there (multi-view's channels load after the list opens, GitHub #38; an "Empty" row
     // can be there before them), with the ticked row scrolled into the list first: a row far down isn't composed.
     LaunchedEffect(choices.size, start) {
-        if (choices.isEmpty()) return@LaunchedEffect
+        // Nothing to choose: the switch takes the remote, not the screen behind the dialog (Reddit, 5 Dec 2026).
+        if (choices.isEmpty()) { if (toggle != null) focusSoon(first); return@LaunchedEffect }
         listState.scrollToItem((start - 2).coerceAtLeast(0))
         focusSoon(first)
     }
@@ -74,7 +76,7 @@ fun ChoiceDialog(
                 var checked by remember(t.checked) { mutableStateOf(t.checked) }
                 FocusSurface(
                     onClick = { checked = !checked; t.onToggle(checked) },
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp).testTag("picker_toggle"),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp).then(if (choices.isEmpty()) Modifier.focusRequester(first) else Modifier).testTag("picker_toggle"),
                     container = Tokens.Raised,
                     scale = 1.02f,
                 ) {
@@ -91,9 +93,19 @@ fun ChoiceDialog(
         }
         return
     }
+    // A slow TV's screen behind can take the focus after the dialog asked for it, leaving nothing highlighted and the
+    // remote stuck (GitHub #67, the crash question over the guide): for its first seconds the dialog takes it back.
+    var holdsFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        repeat(20) {
+            delay(250)
+            if (!holdsFocus && (choices.isNotEmpty() || toggle != null)) runCatching { first.requestFocus() }
+        }
+    }
     Box(Modifier.fillMaxSize().background(Tokens.ScrimSoft).testTag(tag), contentAlignment = Alignment.Center) {
         Column(
             Modifier.width(560.dp).background(Tokens.Surface, Tokens.Shape).padding(24.dp)
+                .onFocusChanged { holdsFocus = it.hasFocus }
                 // The arrows stay in the list (Reddit: Left took the focus out, onto the screen behind); OK and Back close it.
                 .focusProperties {
                     onExit = {

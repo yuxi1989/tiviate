@@ -146,7 +146,7 @@ class PlayerController(
         get() {
             engineOrNull?.let { return it }
             if (Looper.myLooper() == Looper.getMainLooper()) {
-                return Media3Engine(context, http, settings).also { engineOrNull = it; it.onEnded = ::archiveEnded; it.onGiveUp = ::failover }
+                return Media3Engine(context, http, settings).also { engineOrNull = it; it.onEnded = ::archiveEnded; it.onGiveUp = ::failover; it.onArchiveIgnored = ::archiveIgnored }
             }
             val created = java.util.concurrent.CompletableFuture<Media3Engine>()
             Handler(Looper.getMainLooper()).post { created.complete(engine) }
@@ -284,7 +284,7 @@ class PlayerController(
     private fun headers(channel: ChannelEntity) = buildMap { channel.referrer?.let { put("Referer", it) } }
 
     private fun userAgent(channel: ChannelEntity, playlistUserAgent: String?) =
-        channel.userAgent ?: playlistUserAgent ?: settings.defaultUserAgent ?: HttpClients.defaultUserAgent
+        channel.userAgent ?: playlistUserAgent ?: app.tiviate.data.stalker.StalkerLinks.userAgent(channel.streamUrl) ?: settings.defaultUserAgent ?: HttpClients.defaultUserAgent
 
     /**
      * Plays a programme that already aired from the channel's archive. False when the channel has no
@@ -296,9 +296,9 @@ class PlayerController(
         val type = Catchup.effectiveType(channel.catchupType, channel.catchupSource, settings.catchupGuess)
         if (!Catchup.available(type, channel.catchupSource, channel.catchupDays, startMs, stopMs, now)) return false
         if (needsPin(channel) { playCatchup(channel, playlist, title, startMs, stopMs) }) return true
-        val zone = playlist?.serverTimezone?.let { runCatching { java.time.ZoneId.of(it) }.getOrNull() } ?: java.time.ZoneOffset.UTC
-        val serverZone = playlist?.serverTimezone?.let { runCatching { java.time.ZoneId.of(it) }.getOrNull() }
-        val urls = Catchup.urls(type, channel.catchupSource, channel.streamUrl, startMs, stopMs, now, zone, local = serverZone ?: java.time.ZoneId.systemDefault())
+        // java.util time zones: Android 7 boxes have no java.time (GitHub #55: archive playback closed Tiviate there).
+        val serverZone = Catchup.zone(playlist?.serverTimezone)
+        val urls = Catchup.urls(type, channel.catchupSource, channel.streamUrl, startMs, stopMs, now, serverZone ?: Catchup.UTC, local = serverZone ?: java.util.TimeZone.getDefault())
             .ifEmpty { return false }
         app.tiviate.data.EventLog.note(
             "Archive", "${channel.name}: type ${type ?: "none"}, ${(stopMs - startMs) / 60_000} min, ${(now - startMs) / 60_000} min ago; " +
@@ -309,6 +309,7 @@ class PlayerController(
         _catchup.value = CatchupPlay(title, startMs, stopMs)
         // The bar measures the programme the guide announced, not the window the provider served.
         engine.archiveSpan = startMs to stopMs
+        engine.archiveLive = channel.streamUrl
         _playingFrom.value = null
         vodActive = false
         catchupUserAgent = playlist?.userAgent
@@ -366,6 +367,17 @@ class PlayerController(
                 tune(channel, catchupUserAgent)
             }
         }
+    }
+
+    /** Short messages for the viewer (English, translated where shown). */
+    val notices = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+
+    /** The server sent live TV for every archive link (GitHub #31): the channel plays live, and the viewer is told why. */
+    private fun archiveIgnored() {
+        val channel = _current.value ?: return
+        if (_catchup.value == null) return
+        notices.tryEmit("No archive for this programme: the channel's server sent live TV")
+        Handler(Looper.getMainLooper()).post { tune(channel, catchupUserAgent) }
     }
 
     /** An archived programme reached its end: carry on with the channel live. */

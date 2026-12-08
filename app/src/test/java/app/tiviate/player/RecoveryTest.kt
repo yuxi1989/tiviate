@@ -173,6 +173,24 @@ class ReconnectorTest {
         assertEquals(1_000L, scheduled.last())
     }
 
+    /** TOX3 report (#70, "playback often freezes"): a playing channel answered "not found" for a while and was given up after two tries. */
+    @Test
+    fun aChannelThatWasPlayingGetsTheFullBudgetWhenTheServerSaysNotFound() {
+        repeat(5) { r.onIssue(PlaybackIssue.CHANNEL_UNAVAILABLE, null, played = true); r.onStarted() }
+        assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L), scheduled)
+        assertNull(gaveUp)
+        r.onIssue(PlaybackIssue.CHANNEL_UNAVAILABLE, null, played = true)
+        assertEquals(PlaybackIssue.CHANNEL_UNAVAILABLE, gaveUp)
+    }
+
+    @Test
+    fun aChannelThatNeverPlayedStillGivesUpSoonWhenNotFound() {
+        repeat(2) { r.onIssue(PlaybackIssue.CHANNEL_UNAVAILABLE, null); r.onStarted() }
+        r.onIssue(PlaybackIssue.CHANNEL_UNAVAILABLE, null)
+        assertEquals(listOf(1_000L, 3_000L), scheduled)
+        assertEquals(PlaybackIssue.CHANNEL_UNAVAILABLE, gaveUp)
+    }
+
     @Test
     fun aStandInLinkGivesUpAtItsFirstFailureUntilItHasPlayed() {
         r.quick = true
@@ -213,5 +231,15 @@ class FormatFallbackTest {
         assertFalse(StreamFallback.worthTrying(PlaybackIssue.ACCOUNT_BUSY, alreadyTried = false))
         assertFalse(StreamFallback.worthTrying(PlaybackIssue.ACCESS_DENIED, alreadyTried = false))
         assertFalse(StreamFallback.worthTrying(PlaybackIssue.NO_CONNECTION, alreadyTried = false))
+    }
+
+    /** GitHub #31: an archive's next form can be on another server, so a "denied" from the first says nothing about it. */
+    @Test
+    fun anArchivesNextFormIsTriedWhateverTheFirstAnswered() {
+        assertTrue(StreamFallback.nextFormWorthTrying(PlaybackIssue.ACCESS_DENIED))
+        assertTrue(StreamFallback.nextFormWorthTrying(PlaybackIssue.NO_CONNECTION))
+        assertTrue(StreamFallback.nextFormWorthTrying(PlaybackIssue.CHANNEL_UNAVAILABLE))
+        assertTrue(StreamFallback.nextFormWorthTrying(PlaybackIssue.UNKNOWN))
+        assertFalse("a busy account stays busy", StreamFallback.nextFormWorthTrying(PlaybackIssue.ACCOUNT_BUSY))
     }
 }

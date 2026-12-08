@@ -43,6 +43,9 @@ fun ZapBanner(
     requestInfo: (String) -> Unit,
     modifier: Modifier = Modifier,
     source: String? = null,
+    inCatchup: Boolean = false,
+    /** The channel's place in a group that counts from 1 (discussion #56); null shows its own number. */
+    number: Int? = null,
     /** The seek bar, drawn right above the channel info inside the fade: above the whole banner it floated over the
      *  fade's empty top, mid-screen on a phone held sideways (owner, 3 Dec). */
     above: @Composable () -> Unit = {},
@@ -63,7 +66,7 @@ fun ZapBanner(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             above()
-            ChannelInfo(channel, info, playback, showNumber, now, source, catchup)
+            ChannelInfo(channel, info, playback, showNumber, now, source, catchup = catchup, inCatchup = inCatchup, number = number)
         }
     }
 }
@@ -78,6 +81,8 @@ fun ChannelInfo(
     now: Long,
     source: String? = null,
     catchup: app.tiviate.player.PlayerController.CatchupPlay? = null,
+    inCatchup: Boolean = false,
+    number: Int? = null,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
         ChannelLogo(channel, 88.dp)
@@ -85,7 +90,7 @@ fun ChannelInfo(
             // "Show playlist and group name"
             source?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize)) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (showNumber) Text("${channel.number}", style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.HeadingSize, fontWeight = FontWeight.Bold))
+                if (showNumber) Text("${number ?: channel.number}", style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.HeadingSize, fontWeight = FontWeight.Bold))
                 Text(channel.name, style = TextStyle(color = Tokens.Text, fontSize = Tokens.TitleSize, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Badges(playback)
             }
@@ -104,7 +109,9 @@ fun ChannelInfo(
                     Text("${formatTime(current.startMs)} – ${formatTime(current.stopMs)}", style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.BodySize))
                     Text(current.title, style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                // While watching a catch-up, this line measures the programme on air *now*, not the one
+                // being watched — next to the catch-up seek bar it read as a second, contradicting progress bar.
+                if (!inCatchup) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     ProgressLine(progressOf(current.startMs, current.stopMs, now), Modifier.width(520.dp))
                     Text(tf("%d min left", minutesLeft(current.stopMs, now)), style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize))
                 }

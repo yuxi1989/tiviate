@@ -2,6 +2,122 @@
 
 All notable changes to Tiviate. Versions follow `versionName` in `app/build.gradle.kts`.
 
+## 0.8.3 — 2026-12-07
+
+### Added
+- **Turn with the device, even with auto-rotate off** (phones, Settings → Playback, off by default; discussion #69):
+  sideways goes fullscreen and upright brings back the list and the TV guide, whatever the rotation lock says.
+- **Show Sports** (Settings → Sports, on by default): off takes Sports out of the menus and the games out of an empty
+  Search, for viewers who don't watch any (Reddit).
+- **Send a report to the developer** has an optional "How can I reach you?" box, so the developer can answer.
+
+### Fixed
+- **Stalker portals: channels loaded but wouldn't play** on portals whose stream servers only serve MAG boxes:
+  a portal channel's stream now goes out as the MAG box the portal knows, unless the playlist sets its own User-Agent
+  (Reddit).
+- **Phones: turning the phone in Settings** jumped back to General; the open section stays open.
+- **TV dialogs**: an empty text box is visible before you type in it.
+
+## 0.8.2 — 2026-12-07
+
+### Fixed
+- **Search showed "Nothing found" for up to 15 seconds** on TVs with big TV guides (#52): channels now show at once,
+  the guide's programmes follow, it says "Searching…" meanwhile, and the guide is read once instead of three times.
+  The archive part of the results now lists a programme's latest airings first.
+- **Back up now failed on some TVs** with "Unknown URL content://media/external/downloads": those TVs don't let apps
+  save in Download, so the backup goes to Tiviate's own folder, says so, and is offered for Restore (Reddit).
+- **Settings**: Left from a section's settings returns to that section, not the one beside it (Reddit).
+- **Organise from your phone on TVs**: the panel opened below the screen and Down couldn't reach its code; it now
+  scrolls into view (Reddit).
+- **Settings with the channel playing** opens in one go: the switches no longer flip as it opens and the picture no
+  longer shows through for a moment (Reddit).
+- **An archive the server ignores** (Markíza, #31): when a channel's server answers an archive request with live TV,
+  Tiviate tries the programme's next link, then plays the channel live and says there's no archive for it.
+- **Phones: Send a report to the developer** opened a see-through sliver of a sheet; it opens the whole sheet.
+- **Rewind live TV made some channels silent**: a channel that sends its sound as separate audio lists (HD sports
+  channels with several languages) was kept without them, so it had no sound and no language to pick. Such a channel
+  now plays as usual, with its sound and languages (TOX3 reports). A recording of one is refused with the reason
+  instead of being saved without sound.
+- **A channel that stopped for a moment**: when a channel that was playing answers "not found" for a few seconds,
+  Tiviate keeps reconnecting for about 30 seconds instead of 4 before it shows the error (TOX3 report).
+- **Send logs**: the share screen can show the log's preview again.
+
+### Added
+- **Back in the TV guide returns to the channel** (Settings → General, off by default; #63): Back then goes between
+  the channel and the TV guide, and Exit Tiviate in the options leaves the app.
+- **Air mouse and other pointers on TV boxes** (TOX3 report): in the TV guide a click picks a programme and a second
+  click plays it, dragging moves through time, and the TV guide / This channel tabs and that list take clicks; a click
+  on a text field (playlist address, login, Search) starts typing.
+- **Reports say what played**: the tracks of each channel (codec, channels, language, which one plays, which the
+  device can't play), the audio picked, and the settings that change the sound, so one report shows why a channel is
+  silent.
+
+## 0.8.1 — 2026-12-07
+
+Fixes from the first crash reports sent by Tiviate itself (113 reports in two days).
+
+### Fixed
+- **Holding Up or Down in the TV guide closed Tiviate** when the group had no channels (an empty Favorites, the
+  Catch-up group with no archive channels) or was still loading. This one crash was 95 of the 106 crash reports.
+- **Rewind live TV closed Tiviate** on channels that send stream tables longer than their packet (Xiaomi MiTV, AZW
+  GTKing and others); such a table is now skipped.
+- A very long channel list (9,000+ channels) could close Tiviate while the guide updated; the list is now read in one go.
+- A full device no longer closes Tiviate when a setting can't be saved.
+- An empty crash record no longer sends a crash report with nothing in it.
+- **Tunneled playback**: changing the audio or video track no longer breaks playback; the stream restarts where it
+  was with the new track (Reddit).
+- **Back up now** said "Couldn't read this backup" when saving failed; it now says it couldn't save, and why (Reddit).
+- **Search on TVs**: the field filled the whole screen in 0.8.0 and hid the results; it's one line again (#52).
+- **The question after a crash** (and other choice dialogs) keeps the remote on slow TVs, where the guide behind it
+  could take the focus and leave nothing highlighted (#67).
+- **Exit Tiviate** is in the options on every screen size: a car box with a small screen counted as a phone and only
+  had Exit fullscreen (discussion #43).
+- Phones: opening on the playing channel scrolls on the screen's own thread (#68, thanks @yuxi1989).
+
+### Added
+- **Recent channels in the options**: after **Previous channel**, up to three cards for the channels you watched before
+  it. They show, hide and move with Previous channel in **Settings → Remote control → Option cards** (Reddit).
+
+## 0.8.0 — 2026-12-05
+
+### Added
+- **Send a report to the developer** (Settings → About): what happened, in your words, goes to the developer with
+  Tiviate's own recent events, so problems can be fixed without attaching logs. After a crash, the same choice is
+  offered. **Send crash and problem reports automatically** (off until you turn it on) sends crashes, and problems
+  Tiviate notices itself (a stream it can't decode, a broken search index; at most one a day), without asking. What a
+  report holds and where it goes: [PRIVACY.md](PRIVACY.md). The relay that files reports is in `report-relay/`.
+- **Closed captions (CC)** on live channels: captions carried inside the video are offered in **Subtitles** even when
+  the stream doesn't announce them. They stay off until chosen (**Turn on for all channels** keeps them on) (Reddit).
+- **Smaller video preview in the TV guide** (Settings → Appearance): more channels and programmes in view (Reddit).
+- **Turn off a TV guide source** (Settings → TV guide): a playlist's own guide can be turned off, so the guide you
+  added is used for its channels instead (#54).
+- **Number every group 1, 2, 3…** (Settings → Playlists): each group counts its channels from 1 in the list, the TV
+  guide and the channel banner, and the number keys pick from the group you are in (discussion #56).
+- From @yuxi1989's pull requests:
+  - **Catch-up badge**: watching from the archive, a small "Catch-up" in the corner says it isn't live (#59).
+  - **Brightness and volume gestures** for phones and tablets (Settings → Playback, off until turned on): swipe up
+    or down at the left edge for brightness, at the right edge for volume (#60).
+  - **Phone**: the TV guide and the channel list open on the playing channel (#61, #62).
+  - **Search**: on phones the field is visible again (it sat under the keyboard), with a clear button and a Search
+    key (#64); a channel's repeats fold into one result when they play as its sources (#65); a note says when the
+    matches stop at 50 (#66).
+
+### Fixed
+- **Back in the TV guide opened while watching** (Right, the Guide key or the Archive card) returns to the video
+  instead of asking to exit; backing out of the video into the guide still leaves with two Backs (#63).
+- **Subtitles** on a channel without any say so, instead of showing a lone "Off" (Reddit).
+- **Archive**: when the first link for a programme is refused (HTTP 403, a server that can't be reached), Tiviate tries
+  the programme's other links before giving up; before, a refusal stopped there (#31).
+- **Catch-up**: the "on now" progress line no longer shows next to the archive's seek bar (#57), and an archive link
+  with `playseek=` is no longer swapped to `.ts`, which some servers refuse (#58).
+
+## 0.7.9 — 2026-12-05
+
+### Fixed
+- **Archive closed Tiviate on Android 7 boxes** (Amlogic TX9S, Formuler Z8 Pro): the archive links and the seek bar
+  used `java.time`, which Android only has from version 8. They use Android 7's own time classes now. The same went
+  for **ClearKey** channels (`java.util.Base64`). A test now fails if app code uses either again (#55).
+
 ## 0.7.8 — 2026-12-05
 
 ### Added

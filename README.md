@@ -134,7 +134,7 @@ phones and tablets that change when you turn the device.
 2. On the computer:
    ```bash
    adb connect <TV-IP>:5555
-   adb install -r Tiviate-0.1.0.apk
+   adb install -r Tiviate.apk
    ```
    Accept the "Allow USB debugging?" prompt on the TV the first time.
 
@@ -161,7 +161,7 @@ Every feature is free. There is no premium version, no account, no activation an
   you pick, with the channels that show each game (*SHOWING IT* / *MAYBE*), and follow your teams; football down to
   the lower divisions, cups and international tournaments, rugby, golf, NASCAR and more; **game details** (line-ups,
   goals and cards, form, the league table), **spoiler-free scores**, **best quality first** and a **preview** of a game
-  while you choose (each off until you turn it on)
+  while you choose (each off until you turn it on); don't watch sports? **Show Sports** off takes it out of the menus
 - **Movies & Series** for Xtream accounts and M3U links from Xtream panels: a large picture of the highlighted
   title, rows (Continue watching, Recently added, My list, Favorites, one per group), search, sorting and genres;
   pages with backdrop, trailer, cast, seasons and episodes with pictures; resume where you stopped, **Continue
@@ -193,7 +193,7 @@ Every feature is free. There is no premium version, no account, no activation an
 - The layout follows the device: **TV**, **phone** or **tablet**, and changes when you turn it
 - **Phones**: video on top, what's on now, and below it **Channels · This channel · TV guide** (the video keeps
   playing while you browse; tap a channel's logo for its programmes), and a bottom bar (Live, TV guide, Search,
-  Settings); turn the phone for **fullscreen**
+  Settings); turn the phone for **fullscreen**, even with auto-rotate off if you like (Settings → Playback)
 - **Touch TV guide**: drag through time, tap a programme for details and *Watch*
 - **Options** on the video opens every player option, as on TV
 - **Tablets**: upright like a phone with what's next beside each channel; sideways like the TV app, with touch
@@ -210,7 +210,7 @@ Every feature is free. There is no premium version, no account, no activation an
   an **audio passthrough** switch and a **UDP proxy** (udpxy) for multicast channels
 - **Pause live TV**, then *Back to live*
 - **Audio tracks**, "use this language for all channels", **surround** preference
-- **Subtitles**: per channel or for all channels, follow the TV's caption style; **English channels get subtitles by default**, Hindi and other channels don't (switchable)
+- **Subtitles**: per channel or for all channels, follow the TV's caption style, **closed captions (CC)** on channels that carry them; **English channels get subtitles by default**, Hindi and other channels don't (switchable)
 - **Audio sync** (−500 to +500 ms), per channel or for all
 - **Display mode** (Fit, Stretch, Fill, 16:9, 4:3) and **zoom**, per channel or for all
 - **Video quality** (automatic or a fixed resolution), **stats** overlay (codec, bitrate, buffer, dropped frames)
@@ -223,11 +223,11 @@ Every feature is free. There is no premium version, no account, no activation an
 - The guide **keeps up with the clock** and returns to *now*; past days kept (1–7) and the future as far as your provider publishes; **fetched again automatically** when it is about to run out
 - **Groups column** (Left) with icons and channel counts, **side menu** (Left again)
 - **Channel list** with what's on now, optional preview window, autoplay while browsing, "stay on the list"
-- **Guide over the video** (overlay mode) as an option
-- **Favorites**, **Global favorites** (from all playlists), **Recent** channels (count and delay adjustable), **your own groups**,
+- **Guide over the video** (overlay mode) as an option, or a **smaller video preview** for more rows of the guide
+- **Favorites** (numbered from 1 if you like, sorted by your order, name or number), **Global favorites** (from all playlists), **Recent** channels (count and delay adjustable), **your own groups**,
   and a **Catch-up** group with every channel that has an archive (off by default)
 - **Search** over channels and the programmes on now, with the playing channel still in view
-- **Previous channel** key and option card; **peek** at the next/previous channel's programme from the info bar (Info, then Left/Right)
+- **Previous channel** key and option card, and up to three **Recent channel** cards after it; **peek** at the next/previous channel's programme from the info bar (Info, then Left/Right)
 - Opens on the **last group** you used (Favorites, Recent, your own groups included); **no autoplay** on start — OK plays
 
 ### 🗂️ Organising
@@ -249,7 +249,7 @@ Every feature is free. There is no premium version, no account, no activation an
   turn a playlist off, put them in your order, and update one when you switch to it
 - **Update playlists** when Tiviate starts, every day, week or month; the guide every 6/12/24 hours
 - **XMLTV guides**: found automatically from the playlist, plus your own links (plain, `.gz`, `.xz`); rename, remove
-  and order sources, **clear guide data**, list the **channels without a guide**, leave out descriptions on big guides
+  order and turn off sources, **clear guide data**, list the **channels without a guide**, leave out descriptions on big guides
 - Channel matching by `tvg-id`, then by name; **match more loosely** (off by default): `&` as *and*, names one letter
   apart, and a channel without a guide takes its other copy's; or **match by channel id only** (off by default), for a
   guide made for your list
@@ -271,14 +271,18 @@ Every feature is free. There is no premium version, no account, no activation an
   previous playlist included); advanced mode adds OK, the arrows and CH±, and holding Back for 5 seconds always brings
   the normal keys back
 - Keep the channel playing while Settings is open (a small picture beside the sections)
-- **Hold Back** on any screen to return to the player
+- **Hold Back** on any screen to return to the player; optionally **Back in the TV guide returns to the channel**, and
+  **Exit Tiviate** is in the player options on every screen size
+- **Air mouse and other pointers** on TV boxes: click in the TV guide, lists, option cards and text fields
 - **Updates inside the app**: Tiviate checks this project's GitHub Releases once a day (or when you choose
   *Check for updates*), shows what's new, downloads the APK and opens the installer; *Later* skips that
   version, and the check can be turned off
 - **Backup and restore**: playlists (with their logins), favorites, recent channels, your own groups, hidden /
-  renamed / reordered channels, guide links and all settings in one file in `Download/Tiviate`; restore from
+  renamed / reordered channels, guide links and all settings in one file in `Download/Tiviate` (or Tiviate's own folder on TVs that don't allow it); restore from
   the list, pick any backup file, or open one from a file manager, for example after reinstalling
-- **Send logs** for a bug report (links cut down to their server, logins taken out)
+- **Send a report to the developer** straight from Settings → About (add an email or a Reddit or GitHub name if you
+  want an answer), and **automatic crash and problem reports**
+  (off by default); or **Send logs** as a file. Links are cut down to their server and logins taken out
 - **Automatic stream fallback**: when a channel fails as `.ts`, Tiviate tries the `.m3u8` link (or the other
   way round) and remembers the one that worked
 - **Quick start-up**: a baseline profile ships with the app, so it opens fast from the first launch

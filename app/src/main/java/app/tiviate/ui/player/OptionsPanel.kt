@@ -86,6 +86,10 @@ fun OptionsPanel(
     options: List<OptionItem>,
     /** Shown between the channel details and the tiles (the seek bar). */
     top: @Composable () -> Unit = {},
+    /** Watching a catch-up: the channel details' on-air progress line is hidden (it measures the programme on now, not the one watched). */
+    inCatchup: Boolean = false,
+    /** The channel's place in a group that counts from 1 (discussion #56); null shows its own number. */
+    number: Int? = null,
     /** A card was used (before its own action). */
     onUse: (tag: String) -> Unit = {},
     /** The archived programme playing: the details then describe it, not the channel's "on now". */
@@ -107,7 +111,7 @@ fun OptionsPanel(
         contentAlignment = Alignment.BottomStart,
     ) {
         Column(Modifier.fillMaxWidth().padding(start = Tokens.SafeMargin, end = Tokens.SafeMargin, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            channel?.let { ChannelInfo(it, info, playback, showNumber, now, catchup = catchup) }
+            channel?.let { ChannelInfo(it, info, playback, showNumber, now, catchup = catchup, inCatchup = inCatchup, number = number) }
             top()
             // Tiles are sized so a whole number fits the width: no tile is cut at the screen edge.
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -156,7 +160,7 @@ fun optionIcon(tag: String): ImageVector = when (tag) {
     "option_archive" -> Icons.Rounded.History // the guide's ↺ (GitHub #16)
     "option_playpause" -> Icons.Rounded.Pause
     "option_live" -> Icons.Rounded.LiveTv
-    "option_previous" -> Icons.Rounded.SkipPrevious
+    "option_previous", "option_recent_1", "option_recent_2", "option_recent_3" -> Icons.Rounded.SkipPrevious
     "option_audio" -> Icons.Rounded.Audiotrack
     "option_subtitles" -> Icons.Rounded.Subtitles
     "option_audio_sync" -> Icons.Rounded.AvTimer

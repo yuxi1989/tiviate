@@ -69,7 +69,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -140,9 +145,10 @@ private enum class Section(val tag: String, val english: String, val icon: Image
  * 600 dp) it is two pages instead: the list of sections, then the chosen section full width.
  */
 @Composable
-fun SettingsScreen() {
+fun SettingsScreen(playInSettings: Boolean) {
     val graph = LocalGraph.current
-    val playInSettings by remember { graph.settings.screenSettings.map { it.playInSettings } }.collectAsStateWithLifecycle(false)
+    // [playInSettings] comes from AppRoot, which already has it: read here, the first frame said "off" while AppRoot had
+    // stopped drawing the background, so the video showed through Settings for a moment (Reddit, Cool_Preference4053).
     val current by graph.player.current.collectAsStateWithLifecycle()
     var videoRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     val withVideo = playInSettings && current != null
@@ -187,7 +193,8 @@ private fun PhoneSettings() {
         val s = open
         if (s == null) {
             Text(t("Settings"), style = TextStyle(color = Tokens.Text, fontSize = Tokens.TitleSize, fontWeight = FontWeight.Bold), modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
-            SectionList(null, remember { FocusRequester() }, Modifier.weight(1f), spacing = 10.dp) { open = it }
+            // Remembered for the wide layout too, so turning the phone sideways keeps this section open.
+            SectionList(null, remember { FocusRequester() }, Modifier.weight(1f), spacing = 10.dp) { open = it; SettingsMemory.section = it }
         } else {
             FocusSurface(onClick = { open = null }, container = Color.Transparent, shape = Tokens.SmallShape, scale = 1f, modifier = Modifier.testTag("settings_back")) {
                 Row(Modifier.padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -203,7 +210,14 @@ private fun PhoneSettings() {
 /** The sections; the list scrolls, so on a short screen (a TV, larger text) the last ones come into view too. */
 @Composable
 private fun SectionList(selectedSection: Section?, first: FocusRequester, modifier: Modifier, spacing: androidx.compose.ui.unit.Dp, onPick: (Section) -> Unit) {
-    Column(modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(spacing)) {
+    Column(
+        modifier
+            // Back from a section's settings, focus returns to that section, not the one beside the row it left (Reddit,
+            // Cool_Preference4053, 7 Dec 2026: Left from General's settings landed on Profiles).
+            .then(if (selectedSection == null) Modifier else Modifier.focusProperties { onEnter = { first.requestFocus() } }.focusGroup())
+            .verticalScroll(androidx.compose.foundation.rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(spacing),
+    ) {
             Section.entries.forEachIndexed { i, s ->
                 val selected = s == selectedSection
                 FocusSurface(
@@ -251,7 +265,7 @@ private fun ProfilesSection() {
     val graph = LocalGraph.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     val profiles by graph.profiles.observe().collectAsStateWithLifecycle(emptyList())
     var naming by remember { mutableStateOf<Boolean?>(null) } // a new profile: true = for kids
     var acting by remember { mutableStateOf<app.tiviate.data.db.ProfileEntity?>(null) }
@@ -359,7 +373,7 @@ private fun KidsGroupsDialog(profile: app.tiviate.data.db.ProfileEntity, onDone:
 private fun ApiKeysSection() {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     var tmdb by remember(settings.tmdbKey) { mutableStateOf(settings.tmdbKey.orEmpty()) }
     var omdb by remember(settings.omdbKey) { mutableStateOf(settings.omdbKey.orEmpty()) }
     var openSubtitles by remember(settings.openSubtitlesKey) { mutableStateOf(settings.openSubtitlesKey.orEmpty()) }
@@ -462,7 +476,7 @@ private fun <T> List<T>.after(current: T): T = this[(indexOf(current).coerceAtLe
 private fun GeneralSection() {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     var ua by remember(settings.defaultUserAgent) { mutableStateOf(settings.defaultUserAgent.orEmpty()) }
     var pickLanguage by remember { mutableStateOf(false) }
     fun update(transform: (AppSettings) -> AppSettings) = scope.launch { graph.settings.update(transform) }
@@ -490,6 +504,9 @@ private fun GeneralSection() {
         ToggleRow(t("Show the TV guide"), settings.guideScreen, { update { it.copy(guideScreen = !it.guideScreen) } }, tag = "setting_guide_screen")
         Caption(t("When off, Tiviate opens fullscreen, Right opens the channel list and Back leaves the app."))
         ToggleRow(t("Confirm exit with a second Back"), settings.confirmExit, { update { it.copy(confirmExit = !it.confirmExit) } }, tag = "setting_confirm_exit")
+        // GitHub #63 (trmdi): Back from the guide back to the channel, not out of Tiviate.
+        ToggleRow(t("Back in the TV guide returns to the channel"), settings.guideBackToVideo, { update { it.copy(guideBackToVideo = !it.guideBackToVideo) } }, tag = "setting_guide_back_to_video")
+        Caption(t("Back then goes between the channel and the TV guide; leave Tiviate with Exit Tiviate in the options."))
         ToggleRow(t("Keep the channel playing in Settings"), settings.playInSettings, { update { it.copy(playInSettings = !it.playInSettings) } }, tag = "setting_play_in_settings")
         Caption(t("To lock Settings with a PIN: Parental control → Lock Settings too."))
         val context = androidx.compose.ui.platform.LocalContext.current
@@ -512,7 +529,7 @@ private fun GeneralSection() {
 private fun RemoteSection() {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     SectionColumn {
         Heading(t("Remote control"))
         ValueRow(
@@ -563,7 +580,7 @@ private fun RecordingSection() {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     val folders = remember { app.tiviate.data.record.Recordings.folders(context) }
     val current = app.tiviate.data.record.Recordings.folder(context, settings.recordingFolder)
     val index = folders.indexOfFirst { it.path == current.path }.coerceAtLeast(0)
@@ -603,7 +620,7 @@ private enum class PinStep { NEW, CONFIRM, CHECK_THEN_NEW, CHECK_THEN_OFF }
 private fun ParentalSection() {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     var step by remember { mutableStateOf<PinStep?>(null) }
     var firstPin by remember { mutableStateOf("") }
     var note by remember { mutableStateOf<String?>(null) }
@@ -691,7 +708,7 @@ private fun PlaylistsSection() {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val playlists by graph.playlists.playlists.collectAsStateWithLifecycle(emptyList())
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     var confirm by remember { mutableStateOf<PlaylistEntity?>(null) }
 
     val pending = confirm
@@ -746,6 +763,8 @@ private fun PlaylistsSection() {
         }
         ToggleRow(t("Number favorites 1, 2, 3…"), settings.numberFavorites, { scope.launch { graph.settings.update { it.copy(numberFavorites = !it.numberFavorites) } } }, tag = "setting_number_favorites")
         Caption(t("In Favorites the list counts from 1, and the number keys pick from it."))
+        ToggleRow(t("Number every group 1, 2, 3…"), settings.numberEachGroup, { scope.launch { graph.settings.update { it.copy(numberEachGroup = !it.numberEachGroup) } } }, tag = "setting_number_each_group")
+        Caption(t("Each group counts its channels from 1, and the number keys pick from the group you are in. All channels keeps the playlist's numbers."))
         ValueRow(t("Sort channels"), settings.channelSort.label, "setting_channel_sort") {
             scope.launch { graph.settings.update { it.copy(channelSort = ChannelSort.entries.after(it.channelSort)) } }
         }
@@ -812,7 +831,16 @@ private fun PlaylistsSection() {
                         addGuide = { url -> graph.playlists.addEpgSource(url) },
                     )
                 }
-                app.tiviate.ui.components.PhonePanel(app.tiviate.data.PhoneLink.Form.ORGANISE, onReceive = {}, Modifier.fillMaxWidth(), onAsk = organiser::answer)
+                // On a TV the panel opened below the screen, and Down had nothing to move to (Reddit, Tokyotree, 5 Dec 2026):
+                // it scrolls into view, again as it grows (the code shows once its server is up).
+                val inView = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+                var panelHeight by remember { mutableIntStateOf(0) }
+                LaunchedEffect(panelHeight) { if (panelHeight > 0) inView.bringIntoView() }
+                app.tiviate.ui.components.PhonePanel(
+                    app.tiviate.data.PhoneLink.Form.ORGANISE, onReceive = {},
+                    Modifier.fillMaxWidth().bringIntoViewRequester(inView).onSizeChanged { panelHeight = it.height },
+                    onAsk = organiser::answer,
+                )
             }
         }
     }
@@ -941,7 +969,7 @@ private fun GuideSection() {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
     val sources by graph.playlists.epgSources.collectAsStateWithLifecycle(emptyList())
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     var url by remember { mutableStateOf("") }
     // The update runs app-wide: coming back to Settings shows it going on instead of offering another (GitHub #44).
     val guide by graph.playlists.guideProgress.collectAsStateWithLifecycle()
@@ -961,7 +989,10 @@ private fun GuideSection() {
         Caption(t("The guide from your playlist is added automatically. Add more XMLTV links (plain, .gz or .xz) to fill gaps."))
         sources.forEach { s ->
             Column(Modifier.fillMaxWidth().background(Tokens.Surface, Tokens.Shape).padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(s.name + if (s.origin == EpgOrigin.AUTO) "  (from playlist)" else "", style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize, fontWeight = FontWeight.Medium))
+                Text(
+                    s.name + (if (s.origin == EpgOrigin.AUTO) "  (from playlist)" else "") + if (!s.enabled) "  · " + t("Off") else "",
+                    style = TextStyle(color = if (s.enabled) Tokens.Text else Tokens.TextSecondary, fontSize = Tokens.BodySize, fontWeight = FontWeight.Medium),
+                )
                 Text(XtreamUrls.redact(s.url), maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize))
                 Caption(s.lastSyncAt?.let { tf("Updated %s", DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))) } ?: t("Not updated yet"))
                 s.lastError?.let { Text(t(it), style = TextStyle(color = Tokens.Danger, fontSize = Tokens.CaptionSize)) } // known errors are translated
@@ -979,6 +1010,10 @@ private fun GuideSection() {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (!renaming) ActionButton(t("Rename"), { renaming = true }, tag = "epg_rename_${s.id}")
+                    // GitHub #54: the playlist's own guide can step aside for one the viewer added.
+                    ActionButton(if (s.enabled) t("Turn off") else t("Turn on"), {
+                        scope.launch { graph.playlists.setEpgSourceEnabled(s.id, !s.enabled, settings.looseGuideMatch, settings.guideIdOnly) }
+                    }, tag = "epg_enabled_${s.id}")
                     if (s.origin == EpgOrigin.MANUAL) ActionButton(t("Remove"), { scope.launch { graph.playlists.deleteEpgSource(s.id) } })
                     if (s.origin == EpgOrigin.MANUAL && manualSources > 1) {
                         ActionButton(t("Move up"), { scope.launch { graph.playlists.moveEpgSource(s.id, up = true) } }, tag = "epg_up_${s.id}")
@@ -1057,7 +1092,7 @@ private fun GuideSection() {
 private fun SportsSection() {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     fun update(transform: (AppSettings) -> AppSettings) = scope.launch { graph.settings.update(transform) }
     val country = remember { java.util.Locale.getDefault().country }
     val follows = app.tiviate.data.SportsScores.followed(settings)
@@ -1066,6 +1101,9 @@ private fun SportsSection() {
     LaunchedEffect(follows) { shownTeams = (shownTeams + follows).distinct() }
     SectionColumn {
         Heading(t("Sports"))
+        ToggleRow(t("Show Sports"), settings.showSports, { update { it.copy(showSports = !it.showSports) } }, tag = "setting_show_sports")
+        Caption(t("Off takes Sports out of the menus and the games out of an empty Search. Turn it back on here."))
+        if (!settings.showSports) return@SectionColumn
         ToggleRow(t("Scores and fixtures from the internet"), settings.sportsScores, { update { it.copy(sportsScores = !it.sportsScores) } }, tag = "setting_sports_scores")
         Caption(t("Downloads public scores and schedules from ESPN for the leagues below, only while Sports is open. ESPN sees your IP address, the app and Android versions, and which leagues and days are asked for. Nothing about your channels or playlists is sent."))
         Caption(t("On phones, Sports is at the top of Search, so scores load there too."))
@@ -1104,7 +1142,7 @@ private fun SportsSection() {
 private fun PlayerSection() {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     fun update(transform: (AppSettings) -> AppSettings) = scope.launch { graph.settings.update(transform) }
     SectionColumn {
         Heading(t("Playback"))
@@ -1132,6 +1170,14 @@ private fun PlayerSection() {
         }
         ToggleRow(t("Black screen while switching channels"), settings.blackOnSwitch, { update { it.copy(blackOnSwitch = !it.blackOnSwitch) } }, tag = "setting_black")
         Caption(t("Keeps the last picture on screen while switching (some TVs turn green without it); may cost HDR or overlays on others."))
+        // Swipes need a touch screen; a TV remote has none (review of PR #60).
+        if (app.tiviate.ui.LocalFormFactor.current != app.tiviate.ui.FormFactor.TV) {
+            ToggleRow(t("Brightness and volume gestures"), settings.touchSideGestures, { update { it.copy(touchSideGestures = !it.touchSideGestures) } }, tag = "setting_touch_gestures")
+            Caption(t("Phones and tablets: swipe up/down in the left quarter of the screen to change brightness and in the right quarter for volume; the middle of the screen still changes channels."))
+            // Discussion #69 (AlexYangYH): turning the phone works also with its rotation lock on.
+            ToggleRow(t("Turn with the device, even with auto-rotate off"), settings.followTilt, { update { it.copy(followTilt = !it.followTilt) } }, tag = "setting_follow_tilt")
+            Caption(t("Sideways goes fullscreen and upright brings back the list and the TV guide, whatever the rotation lock says."))
+        }
         ToggleRow(t("Rewind live TV"), settings.liveRewind, { update { it.copy(liveRewind = !it.liveRewind) } }, tag = "setting_live_rewind")
         if (settings.liveRewind) {
             ValueRow(t("Keep the last"), tf("%d min", settings.liveRewindMinutes), "setting_live_rewind_minutes") {
@@ -1227,7 +1273,7 @@ private fun AppIconPicker() {
 private fun AppearanceSection() {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     fun update(transform: (AppSettings) -> AppSettings) = scope.launch { graph.settings.update(transform) }
     SectionColumn {
         Heading(t("Appearance"))
@@ -1289,6 +1335,7 @@ private fun AppearanceSection() {
         }
         Heading(t("Screens"))
         ToggleRow(t("TV guide over the full-screen video"), settings.guideOverlay, { update { it.copy(guideOverlay = !it.guideOverlay) } }, tag = "setting_guide_overlay")
+        if (!settings.guideOverlay) ToggleRow(t("Smaller video preview in the TV guide"), settings.guideSmallPreview, { update { it.copy(guideSmallPreview = !it.guideSmallPreview) } }, tag = "setting_guide_small_preview")
         ToggleRow(t("Channel list with a small video window"), settings.listPreview, { update { it.copy(listPreview = !it.listPreview) } }, tag = "setting_list_preview")
         ToggleRow(t("Stay on the channel list after switching"), settings.stayOnList, { update { it.copy(stayOnList = !it.stayOnList) } }, tag = "setting_stay_on_list")
         ToggleRow(t("Favorites first in search"), settings.searchFavoritesFirst, { update { it.copy(searchFavoritesFirst = !it.searchFavoritesFirst) } }, tag = "setting_search_favorites_first")
@@ -1331,7 +1378,7 @@ private fun nextBanner(ms: Int): Int = listOf(3_000, 4_000, 6_000, 8_000).let { 
 private fun OtherSection() {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     var done by remember { mutableStateOf(false) }
     SectionColumn {
         BackupRows()
@@ -1369,6 +1416,7 @@ private fun CnToggleRow(label: String, checked: Boolean, onToggle: () -> Unit, t
 
 @Composable
 private fun AboutSection() {
+    var reporting by remember { mutableStateOf(false) }
     SectionColumn {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Heading("Tiviate ${BuildConfig.VERSION_NAME}")
@@ -1408,15 +1456,13 @@ private fun AboutSection() {
         // Owner (4 Dec 2026): a report straight to the developer, also from a TV with no app to share to (GitHub #31).
         if (app.tiviate.data.Reports.available) {
             val graph = LocalGraph.current
-            val settings by graph.settings.screenSettings.collectAsStateWithLifecycle(AppSettings())
-            var reporting by remember { mutableStateOf(false) }
+            val settings by graph.settings.screenSettings.collectAsStateWithLifecycle(graph.settings.latest)
             ActionButton(t("Send a report to the developer"), { reporting = true }, tag = "about_send_report")
             Caption(t("Sends what Tiviate did lately (what played, errors), the Tiviate version and the device model to the developer. Logins and links are taken out."))
             ToggleRow(
-                t("Send crash reports automatically"), settings.autoCrashReports,
+                t("Send crash and problem reports automatically"), settings.autoCrashReports,
                 { scope.launch { graph.settings.update { it.copy(autoCrashReports = !it.autoCrashReports) } } }, tag = "setting_auto_crash_reports",
             )
-            if (reporting) ReportDialog { reporting = false }
         }
         Heading(t("Legal"))
         Caption(t("Tiviate is a player only. It does not provide, host or store any channels, playlists or streams."))
@@ -1429,6 +1475,8 @@ private fun AboutSection() {
                 t("Jellyfin FFmpeg decoder and FFmpeg (GPL-3.0)."),
         )
     }
+    // Outside the scrolling column, like the other sections' dialogs: inside it a phone's sheet had no height to fill.
+    if (reporting) ReportDialog { reporting = false }
 }
 
 /**
@@ -1480,7 +1528,7 @@ const val PROJECT_URL = "github.com/Amitk2108/tiviate"
 private fun UpdateRows() {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
-    val settings by graph.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by graph.settings.settings.collectAsStateWithLifecycle(graph.settings.latest)
     var checking by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<String?>(null) }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1567,6 +1615,7 @@ private fun ReportDialog(onClose: () -> Unit) {
     val graph = LocalGraph.current
     val context = androidx.compose.ui.platform.LocalContext.current
     var note by remember { mutableStateOf("") }
+    var contact by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var sent by remember { mutableStateOf(false) }
@@ -1576,6 +1625,8 @@ private fun ReportDialog(onClose: () -> Unit) {
     app.tiviate.ui.organise.DialogFrame(t("Send a report to the developer"), "report_dialog", onDismiss = { onClose() }) {
         if (!sent) {
             TvTextField(t("What happened? (you can leave it empty)"), note, { note = it }, Modifier.fillMaxWidth().focusRequester(first), tag = "report_note", keyboardType = androidx.compose.ui.text.input.KeyboardType.Text)
+            // The owner (7 Dec 2026): reports came in anonymous and couldn't be answered. Only if the viewer fills it in.
+            TvTextField(t("How can I reach you? (optional: an email, or a Reddit or GitHub name)"), contact, { contact = it }, Modifier.fillMaxWidth(), tag = "report_contact", keyboardType = androidx.compose.ui.text.input.KeyboardType.Email)
         }
         Caption(status ?: t("Sends what Tiviate did lately (what played, errors), the Tiviate version and the device model to the developer. Logins and links are taken out."))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1583,7 +1634,7 @@ private fun ReportDialog(onClose: () -> Unit) {
                 if (busy) return@ActionButton
                 busy = true
                 graph.appScope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                    status = runCatching { app.tiviate.data.Reports.send(context, graph.http, "report", note) }.fold(
+                    status = runCatching { app.tiviate.data.Reports.send(context, graph.http, "report", if (contact.isBlank()) note else listOf(note.trim(), "Contact: ${contact.trim()}").filter { it.isNotEmpty() }.joinToString("\n\n")) }.fold(
                         { n -> sent = true; tf("Sent, report number %d. Mention it when you write about the problem.", n) },
                         { e -> tf("Couldn't send the report: %s", e.message ?: "") },
                     )
@@ -1627,8 +1678,16 @@ private fun BackupRows() {
                 androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED
             ) { writePermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE); return@ActionButton }
             scope.launch {
-                status = runCatching { tf("Saved to %s", app.tiviate.data.backup.BackupFiles.save(context, backup.toJson())) }
-                    .getOrElse { t("Couldn't read this backup") }
+                // A save that fails says so, with the reason (it said "Couldn't read this backup", Reddit), and logs it.
+                status = runCatching {
+                    val where = app.tiviate.data.backup.BackupFiles.save(context, backup.toJson())
+                    tf("Saved to %s", where) + if (where.startsWith("Android/data/")) " " +
+                        t("This TV doesn't let apps save in Download, so it's in Tiviate's own folder, which goes if Tiviate is uninstalled: copy it elsewhere to keep it.") else ""
+                }
+                    .getOrElse { e ->
+                        app.tiviate.data.EventLog.note("Backup", "save failed: $e")
+                        tf("Couldn't save the backup: %s", e.message ?: e.javaClass.simpleName)
+                    }
                 backups = app.tiviate.data.backup.BackupFiles.list(context)
             }
         }, tag = "backup_now", icon = androidx.compose.material.icons.Icons.Rounded.Backup)
