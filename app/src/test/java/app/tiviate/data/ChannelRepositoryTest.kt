@@ -46,6 +46,27 @@ class ChannelRepositoryTest {
         return pid
     }
 
+    /** Reddit: an empty Catch-up group kept the remote stuck; it comes back at start only when a channel has an archive. */
+    @Test
+    fun aSavedCatchupGroupComesBackOnlyWithAnArchive() = runBlocking {
+        val pid = seed()
+        val saved = Category.remember(Category.CatchUp)
+        assertEquals(Category.All, repo.restoreGroup(pid, saved))
+        assertFalse(db.channels().hasCatchup(pid).first())
+        assertEquals(Category.Group("News"), repo.restoreGroup(pid, Category.remember(Category.Group("News"))))
+        db.channels().insertAll(
+            listOf(
+                ChannelEntity(
+                    playlistId = pid, stableKey = "E", number = 5, name = "E", groupName = "News", logoUrl = null, streamUrl = "sE",
+                    tvgId = null, tvgName = null, userAgent = null, referrer = null, epgRef = "1:E", logoFallback = null,
+                    catchupDays = 3, sortIndex = 5, syncStamp = 1,
+                ),
+            ),
+        )
+        assertTrue(db.channels().hasCatchup(pid).first())
+        assertEquals(Category.CatchUp, repo.restoreGroup(pid, saved))
+    }
+
     @Test
     fun neighborWrapsWithinGroup() = runBlocking {
         val pid = seed()
@@ -165,6 +186,23 @@ class ChannelRepositoryTest {
         assertEquals(listOf("A"), repo.search(pid, "a").channels.map { it.name })
     }
 
+    /** Reddit (n8th8n): search looks in the other enabled playlists too, after the one in use. */
+    @Test
+    fun searchAlsoLooksInTheOtherPlaylists() = runBlocking {
+        fun channels(pid: Long, vararg names: String) = names.mapIndexed { i, n ->
+            ChannelEntity(
+                playlistId = pid, stableKey = n, number = i + 1, name = n, groupName = "G", logoUrl = null, streamUrl = "s$pid-$i",
+                tvgId = null, tvgName = null, userAgent = null, referrer = null, epgRef = null, logoFallback = null,
+                catchupDays = null, sortIndex = i + 1, syncStamp = 1,
+            )
+        }
+        val home = db.playlists().insert(PlaylistEntity(name = "Home", type = PlaylistType.M3U_URL, url = "u1", sortIndex = 0))
+        val sport = db.playlists().insert(PlaylistEntity(name = "Sport", type = PlaylistType.M3U_URL, url = "u2", sortIndex = 1))
+        db.channels().insertAll(channels(sport, "Sky Sports", "Arena") + channels(home, "Sky News", "Kids"))
+        assertEquals(listOf("Sky News"), repo.search(home, "sky").channels.map { it.name })
+        assertEquals(listOf("Sky News", "Sky Sports"), repo.search(home, "sky", others = listOf(sport)).channels.map { it.name })
+    }
+
     /** GitHub #32: Cyrillic and accented names are found whatever the case typed (SQLite's simple tokenizer folds ASCII only). */
     @Test
     fun searchFindsNamesOutsideAsciiWhateverTheCase() = runBlocking {
@@ -181,6 +219,24 @@ class ChannelRepositoryTest {
         assertEquals(listOf("Первый канал"), repo.search(pid, "перв").channels.map { it.name })
         assertEquals(listOf("НТВ HD"), repo.search(pid, "нтв").channels.map { it.name })
         assertEquals(listOf("Markíza"), repo.search(pid, "markiza").channels.map { it.name })
+    }
+
+    /** Discussion #141 (AlexYangYH): Chinese names run words together, so "新闻" must be found inside "综合新闻" and "ABC新闻" too. */
+    @Test
+    fun chineseWordsAreFoundInsideANameNotOnlyAtItsStart() = runBlocking {
+        val pid = db.playlists().insert(PlaylistEntity(name = "P", type = PlaylistType.M3U_URL, url = "u"))
+        db.channels().insertAll(
+            listOf("新闻综合", "ABC 新闻", "综合新闻", "ABC新闻", "体育").mapIndexed { i, n ->
+                ChannelEntity(
+                    playlistId = pid, stableKey = n, number = i + 1, name = n, groupName = "G", logoUrl = null, streamUrl = "s$i",
+                    tvgId = null, tvgName = null, userAgent = null, referrer = null, epgRef = null, logoFallback = null,
+                    catchupDays = null, sortIndex = i + 1, syncStamp = 1,
+                )
+            },
+        )
+        assertEquals(listOf("新闻综合", "ABC 新闻", "综合新闻", "ABC新闻"), repo.search(pid, "新闻").channels.map { it.name })
+        assertEquals(listOf("ABC 新闻", "ABC新闻"), repo.search(pid, "abc 新闻").channels.map { it.name })
+        assertEquals("other scripts still match word starts", null, ChannelRepository.containsPattern("sky news"))
     }
 
     /** GitHub #52 (after #46): a TV found nothing for "ТНТ" although the channel was there. A search index out of step mends itself. */
@@ -328,6 +384,81 @@ class ChannelRepositoryTest {
         assertEquals(emptyList<SportsGame>(), found.later)
     }
 
+    /** A user: Sports and Radar "always load". Loaded in the background, they show at once and keep up with the clock. */
+    @Test
+    fun sportsAndRadarLoadedInTheBackgroundShowAtOnce() = runBlocking {
+        val (pid, src) = sportsPlaylist()
+        db.channels().insertAll(
+            listOf(sportsChannel(pid, "Film One", "$src:a", group = "Films", sort = 1), sportsChannel(pid, "News 24", "$src:b", group = "News", sort = 2)),
+        )
+        db.epg().insertProgrammes(
+            listOf(game("$src:a", "The Heist", start = at - 10 * 60_000L, category = "Movie"), game("$src:b", "Evening News", start = at + 2 * 60_000L, category = "News")),
+        )
+        var now = at
+        val repo = ChannelRepository(db, clock = { now })
+        org.junit.Assert.assertNull("nothing before the first load", repo.radarPeek(pid))
+        repo.warmSportsAndRadar(pid, sports = true, radar = true)
+        assertEquals(listOf("Evening News"), repo.radarPeek(pid)!!.soon.map { it.programme.title })
+        org.junit.Assert.assertNotNull(repo.sportsPeek(pid))
+        now += 3 * 60_000L // the news has started meanwhile: what was kept is sorted again, without the database
+        assertEquals(listOf("Evening News", "The Heist"), repo.radarPeek(pid)!!.started.map { it.programme.title })
+        assertEquals(listOf("Evening News", "The Heist"), repo.radar(pid).started.map { it.programme.title })
+        now += 11 * 60_000L
+        org.junit.Assert.assertNull("too old to show", repo.radarPeek(pid))
+        org.junit.Assert.assertNull(repo.sportsPeek(pid))
+    }
+
+    /** GitHub #77 Radar: what started in the last half hour and what starts in the next two, of one kind or all. */
+    @Test
+    fun radarListsWhatJustStartedAndWhatStartsSoonByKind() = runBlocking {
+        val (pid, src) = sportsPlaylist()
+        db.channels().insertAll(
+            listOf(
+                sportsChannel(pid, "Film One", "$src:a", group = "Films", sort = 1),
+                sportsChannel(pid, "News 24", "$src:b", group = "News", sort = 2),
+                sportsChannel(pid, "Kids Club", "$src:c", group = "Kids", sort = 3),
+                sportsChannel(pid, "Secret", "$src:d", group = "Films", sort = 4, hidden = true),
+            ),
+        )
+        db.epg().insertProgrammes(
+            listOf(
+                game("$src:a", "The Heist", start = at - 10 * 60_000L, category = "Movie"),
+                game("$src:a", "Old Film", start = at - 2 * hour, category = "Movie"), // started long ago
+                game("$src:b", "Evening News", start = at + 30 * 60_000L, category = "News"),
+                game("$src:c", "Cartoon Time", start = at + 3 * hour, category = "Kids"), // too far off
+                game("$src:d", "Hidden Film", start = at - 5 * 60_000L, category = "Movie"),
+            ),
+        )
+        fun titles(r: RadarNow) = r.started.map { it.programme.title } to r.soon.map { it.programme.title }
+        assertEquals(listOf("The Heist") to listOf("Evening News"), titles(sports.radar(pid, null)))
+        assertEquals(listOf("The Heist") to emptyList<String>(), titles(sports.radar(pid, app.tiviate.core.match.ProgrammeKind.MOVIES)))
+        assertEquals(emptyList<String>() to listOf("Evening News"), titles(sports.radar(pid, app.tiviate.core.match.ProgrammeKind.NEWS)))
+        assertEquals("Film One", sports.radar(pid, null).started.single().channel.name)
+        // Every kind at once, picked on the screen without asking again; the counts are what each kind shows.
+        val all = sports.radar(pid)
+        assertEquals(titles(sports.radar(pid, app.tiviate.core.match.ProgrammeKind.MOVIES)), titles(all.of(app.tiviate.core.match.ProgrammeKind.MOVIES)))
+        assertEquals(2, all.count(null))
+        assertEquals(1, all.count(app.tiviate.core.match.ProgrammeKind.NEWS))
+        assertEquals(0, all.count(app.tiviate.core.match.ProgrammeKind.SPORTS))
+    }
+
+    /** Reddit (flchamp89): the provider's event channels, carrying a game in their name and no guide, are in Sports too. */
+    @Test
+    fun eventChannelsWithAGameInTheirNameAreSportsEvents() = runBlocking {
+        val (pid, _) = sportsPlaylist()
+        db.channels().insertAll(
+            listOf(
+                sportsChannel(pid, "PPV 1: UFC 300 Pereira v Hill", "x1", group = "USA | PPV", sort = 1),
+                sportsChannel(pid, "PPV 2", "x2", group = "USA | PPV", sort = 2), // idle
+                sportsChannel(pid, "Event 3 - NO EVENT", "x3", group = "Live Events", sort = 3),
+                sportsChannel(pid, "NBA 01 | Lakers vs Celtics 19:30", "x4", group = "Live Events", sort = 4),
+                sportsChannel(pid, "NBA 02 | Knicks vs Heat 20:00", "x5", group = "Live Events", sort = 5, hidden = true),
+                sportsChannel(pid, "Bulls vs Nets", "x6", group = "Sports", sort = 6), // not an event group
+            ),
+        )
+        assertEquals(listOf("PPV 1: UFC 300 Pereira v Hill", "NBA 01 | Lakers vs Celtics 19:30"), sports.sports(pid).events.map { it.name })
+    }
+
     @Test
     fun hiddenChannelsAndChannelsInHiddenGroupsStayOutOfSportsAndSearch() = runBlocking {
         val (pid, src) = sportsPlaylist()
@@ -397,15 +528,15 @@ class ChannelRepositoryTest {
     }
 
     @Test
-    fun sportsAreKeptFiveMinutesOrUntilTheGuideChanges() = runBlocking {
+    fun sportsAreKeptTenMinutesOrUntilTheGuideChanges() = runBlocking {
         val (pid, src) = sportsPlaylist()
         db.channels().insertAll(listOf(sportsChannel(pid, "Alpha Sports", "$src:a")))
         db.epg().insertProgrammes(listOf(game("$src:a", "Lakers at Celtics")))
         assertEquals(1, sports.sports(pid).onNow.size)
         db.epg().insertProgrammes(listOf(game("$src:a", "Bulls at Knicks", start = at - 10 * 60_000L)))
         assertEquals("kept", 1, sports.sports(pid).onNow.size)
-        time += 6 * 60_000L
-        assertEquals("five minutes later", 2, sports.sports(pid).onNow.size)
+        time += 11 * 60_000L
+        assertEquals("ten minutes later", 2, sports.sports(pid).onNow.size)
         db.epg().insertProgrammes(listOf(game("$src:a", "Heat at Magic", start = at - 5 * 60_000L)))
         sports.setEpgOffset(src, 1) // a new guide version
         assertEquals("the guide changed", 3, sports.sports(pid).onNow.size)
@@ -558,6 +689,74 @@ class ChannelRepositoryTest {
         assertEquals(listOf("Movies", "Goal"), repo.list(home, Category.AllFavorites).map { it.name })
         assertEquals("the same from any playlist", listOf("Movies", "Goal"), repo.list(sport, Category.AllFavorites).map { it.name })
         assertEquals("zapping crosses playlists", "Goal", repo.neighbor(home, Category.AllFavorites, db.channels().byKey(home, "Movies")!!, forward = true)?.name)
+    }
+
+    /** GitHub #139 (zlxyc): every channel of every enabled playlist in one group, playlist by playlist; hidden ones stay out. */
+    @Test
+    fun allChannelsInAllPlaylistsListsEveryEnabledPlaylist() = runBlocking {
+        fun channels(pid: Long, vararg names: String) = names.mapIndexed { i, n ->
+            ChannelEntity(
+                playlistId = pid, stableKey = n, number = i + 1, name = n, groupName = "G", logoUrl = null, streamUrl = "s$pid-$i",
+                tvgId = null, tvgName = null, userAgent = null, referrer = null, epgRef = null, logoFallback = null,
+                catchupDays = null, sortIndex = i + 1, syncStamp = 1,
+            )
+        }
+        val home = db.playlists().insert(PlaylistEntity(name = "Home", type = PlaylistType.M3U_URL, url = "u1", sortIndex = 0))
+        val sport = db.playlists().insert(PlaylistEntity(name = "Sport", type = PlaylistType.M3U_URL, url = "u2", sortIndex = 1))
+        val off = db.playlists().insert(PlaylistEntity(name = "Off", type = PlaylistType.M3U_URL, url = "u3", sortIndex = 2, enabled = false))
+        db.channels().insertAll(channels(sport, "Arena", "Goal") + channels(home, "News", "Movies", "Kids") + channels(off, "Old"))
+        db.channels().setHidden(home, listOf("Kids"), true)
+        assertEquals(listOf("News", "Movies", "Arena", "Goal"), repo.list(home, Category.AllChannels).map { it.name })
+        assertEquals("the same from any playlist", listOf("News", "Movies", "Arena", "Goal"), repo.list(sport, Category.AllChannels).map { it.name })
+        assertEquals("zapping crosses playlists", "Arena", repo.neighbor(home, Category.AllChannels, db.channels().byKey(home, "Movies")!!, forward = true)?.name)
+        assertEquals("remembered as the last group", Category.AllChannels, Category.restore(Category.remember(Category.AllChannels)))
+    }
+
+    /** Juan Carlos (email): Global favorites in his own order, mixing playlists; ones he hasn't placed follow, as before. */
+    @Test
+    fun globalFavoritesFollowTheViewersOwnOrderAcrossPlaylists() = runBlocking {
+        fun channels(pid: Long, vararg names: String) = names.mapIndexed { i, n ->
+            ChannelEntity(
+                playlistId = pid, stableKey = n, number = i + 1, name = n, groupName = "G", logoUrl = null, streamUrl = "s$pid-$i",
+                tvgId = null, tvgName = null, userAgent = null, referrer = null, epgRef = null, logoFallback = null,
+                catchupDays = null, sortIndex = i + 1, syncStamp = 1,
+            )
+        }
+        val home = db.playlists().insert(PlaylistEntity(name = "Home", type = PlaylistType.M3U_URL, url = "u1", sortIndex = 0))
+        val sport = db.playlists().insert(PlaylistEntity(name = "Sport", type = PlaylistType.M3U_URL, url = "u2", sortIndex = 1))
+        db.channels().insertAll(channels(home, "News", "Movies") + channels(sport, "Arena", "Goal"))
+        db.favorites().toggle(home, "News", nowMs = 1)
+        db.favorites().toggle(home, "Movies", nowMs = 2)
+        db.favorites().toggle(sport, "Arena", nowMs = 3)
+        db.favorites().toggle(sport, "Goal", nowMs = 4)
+        assertEquals("playlist by playlist until arranged", listOf("News", "Movies", "Arena", "Goal"), repo.list(home, Category.AllFavorites).map { it.name })
+        repo.reorderGlobalFavorites(listOf(sport to "Goal", home to "Movies", sport to "Arena"))
+        assertEquals(listOf("Goal", "Movies", "Arena", "News"), repo.list(home, Category.AllFavorites).map { it.name })
+        assertEquals("each playlist's own Favorites keep their order", listOf("News", "Movies"), repo.list(home, Category.Favorites).map { it.name })
+    }
+
+    /** Owner 11 Dec (TiviMate's "All playlists"): what was watched last in any enabled playlist, newest first; hidden channels stay out. */
+    @Test
+    fun recentFromAllPlaylistsListsEveryEnabledPlaylistsHistory() = runBlocking {
+        fun channels(pid: Long, vararg names: String) = names.mapIndexed { i, n ->
+            ChannelEntity(
+                playlistId = pid, stableKey = n, number = i + 1, name = n, groupName = "G", logoUrl = null, streamUrl = "s$pid-$i",
+                tvgId = null, tvgName = null, userAgent = null, referrer = null, epgRef = null, logoFallback = null,
+                catchupDays = null, sortIndex = i + 1, syncStamp = 1,
+            )
+        }
+        val home = db.playlists().insert(PlaylistEntity(name = "Home", type = PlaylistType.M3U_URL, url = "u1", sortIndex = 0))
+        val sport = db.playlists().insert(PlaylistEntity(name = "Sport", type = PlaylistType.M3U_URL, url = "u2", sortIndex = 1))
+        val off = db.playlists().insert(PlaylistEntity(name = "Off", type = PlaylistType.M3U_URL, url = "u3", sortIndex = 2, enabled = false))
+        db.channels().insertAll(channels(home, "News", "Movies", "Kids") + channels(sport, "Arena", "Goal") + channels(off, "Old"))
+        db.history().record(home, "Movies", nowMs = 1, watchedSec = 5)
+        db.history().record(sport, "Goal", nowMs = 3, watchedSec = 5)
+        db.history().record(home, "News", nowMs = 2, watchedSec = 5)
+        db.history().record(home, "Kids", nowMs = 4, watchedSec = 5)
+        db.history().record(off, "Old", nowMs = 5, watchedSec = 5)
+        db.channels().setHidden(home, listOf("Kids"), true)
+        assertEquals(listOf("Goal", "News", "Movies"), repo.list(home, Category.AllRecent).map { it.name })
+        assertEquals("the same from any playlist", listOf("Goal", "News", "Movies"), repo.list(sport, Category.AllRecent).map { it.name })
     }
 
     /** The browsing list is folded by its query, so its size (placeholders included) and positions match zapping's. */

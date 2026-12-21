@@ -23,6 +23,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
+/** Starts the engine key of a film, an episode or a recording: what the engine plays as a file, not as live TV. */
+internal const val VOD_KEY = "vod:"
+
 /**
  * App-wide owner of the single player. The guide preview and fullscreen use the same engine, so
  * opening a channel from the preview never reconnects — important for providers that allow only
@@ -67,6 +70,8 @@ class PlayerController(
     private var copies = 0
     /** Channels whose own link failed, and the copy that took over: later tunes go straight to it (until Home or "Try again"). */
     private val movedTo = HashMap<Long, PlaylistChannel>()
+    /** Each playlist's server and backup addresses (Xtream), read when one of its channels is tuned: a failing link needs them at once. */
+    private val servers = java.util.concurrent.ConcurrentHashMap<Long, Pair<String, String>>()
 
     private var historyJob: Job? = null
 
@@ -97,7 +102,7 @@ class PlayerController(
         _playingFrom.value = null
         vodActive = true
         vodEnded.value = false
-        engine.play(url, emptyMap(), userAgent ?: settings.defaultUserAgent ?: HttpClients.defaultUserAgent, "vod:$key", startAtMs, subtitle = subtitle)
+        engine.play(url, emptyMap(), userAgent ?: settings.defaultUserAgent ?: HttpClients.defaultUserAgent, "$VOD_KEY$key", startAtMs, subtitle = subtitle)
     }
 
     /** Leaves a film or episode: the player stops, so the live screens start the channel again. */
@@ -182,9 +187,12 @@ class PlayerController(
         catchupWatch?.cancel()
         vodActive = false
         resetChain()
+        if (!servers.containsKey(channel.playlistId)) scope.launch {
+            channels.playlist(channel.playlistId)?.let { p -> servers[p.id] = p.xtreamServer.orEmpty() to p.xtreamBackupServers.orEmpty() }
+        }
         val copy = movedTo[channel.id]?.takeIf { settings.failoverToOtherPlaylists && allowed(it.channel) }
         if (copy != null) playCopy(copy) else playOwn(channel, playlistUserAgent)
-        scope.launch { settingsStore.update { it.copy(lastChannelKey = channel.stableKey) } }
+        scope.launch { settingsStore.update { it.copy(lastChannelKey = channel.stableKey, lastChannelPlaylistId = channel.playlistId) } }
         trackHistory(channel)
         followRow(channel)
     }
@@ -210,6 +218,14 @@ class PlayerController(
             c.streamUrl, headers(c), userAgent(c, copy.playlist.userAgent), "${c.playlistId}:${c.stableKey}",
             drm = DrmSupport.of(c), manifestMime = DrmSupport.mime(c.manifestType), quick = true,
         )
+    }
+
+    /** [own] from one of its provider's backup addresses ([url]): still the channel's own stream, on another server. */
+    private fun playBackup(own: ChannelEntity, url: String) {
+        _playingFrom.value = null
+        markTried(url)
+        app.tiviate.data.EventLog.note("Player", "Trying the playlist's backup address ${runCatching { java.net.URI(url).host }.getOrNull()}")
+        engine.play(url, headers(own), userAgent(own, lastUserAgent), own.stableKey, drm = DrmSupport.of(own), manifestMime = DrmSupport.mime(own.manifestType), quick = true)
     }
 
     /** Plays one of the channel's sources the viewer picked by hand: the picked link stays until the next tune. */
@@ -240,19 +256,26 @@ class PlayerController(
      */
     private fun failover(issue: PlaybackIssue, detail: String?): Boolean {
         val own = _current.value ?: return false
-        if (vodActive || _catchup.value != null || !settings.failoverToOtherPlaylists) return false
+        if (vodActive || _catchup.value != null) return false
         val from = _playingFrom.value
+        // The provider's backup addresses first: the same link on another of its servers.
+        val backup = if (from != null) null else servers[own.playlistId]?.let { (server, backups) ->
+            app.tiviate.core.xtream.XtreamServers.onBackups(own.streamUrl, server.ifEmpty { null }, app.tiviate.core.xtream.XtreamServers.parse(backups))
+        }?.firstOrNull { it !in tried }
+        if (backup == null && !settings.failoverToOtherPlaylists) return false
         if (from == null) ownIssue = issue
         attempts += listOfNotNull(from?.playlist?.name, detail).joinToString(": ")
         val started = engine.startCount
+        val others = settings.failoverToOtherPlaylists
         scope.launch {
-            val sibling = if (settings.repeatsAsSources && settings.failoverWithinPlaylist) runCatching { channels.siblingSources(own) }.getOrDefault(emptyList())
+            val sibling = if (others && settings.repeatsAsSources && settings.failoverWithinPlaylist) runCatching { channels.siblingSources(own) }.getOrDefault(emptyList())
                 .filter { it.hiddenKey !in settings.hiddenSources }.firstOrNull { it.channel.streamUrl !in tried && allowed(it.channel) } else null
-            val next = runCatching { channels.elsewhere(own) }.getOrDefault(emptyList())
+            val next = if (!others) null else runCatching { channels.elsewhere(own) }.getOrDefault(emptyList())
                 .firstOrNull { it.channel.streamUrl !in tried && allowed(it.channel) }?.takeIf { copies < MAX_COPIES }
             val e = engineOrNull ?: return@launch
             if (e.startCount != started || e.state.value.channelKey == null) return@launch // a tune, retry or stop came first
             when {
+                backup != null -> playBackup(own, backup)
                 sibling != null -> playCopy(sibling)
                 next != null -> playCopy(next)
                 own.streamUrl !in tried -> { movedTo.remove(own.id); playOwn(own, lastUserAgent) } // came straight to a copy: the own link once more
@@ -281,7 +304,7 @@ class PlayerController(
         }
     }
 
-    private fun headers(channel: ChannelEntity) = buildMap { channel.referrer?.let { put("Referer", it) } }
+    private fun headers(channel: ChannelEntity) = channel.requestHeaders()
 
     private fun userAgent(channel: ChannelEntity, playlistUserAgent: String?) =
         channel.userAgent ?: playlistUserAgent ?: app.tiviate.data.stalker.StalkerLinks.userAgent(channel.streamUrl) ?: settings.defaultUserAgent ?: HttpClients.defaultUserAgent
@@ -353,14 +376,11 @@ class PlayerController(
     private fun continueArchive(channel: ChannelEntity, playing: CatchupPlay) {
         if (_catchup.value != playing) return
         catchupWatch?.cancel()
-        // The guide says what airs where the last stretch stopped: the next one ends with that programme
-        // and carries its name, instead of running on as an unnamed window.
         scope.launch {
             val next = runCatching { channels.programmeAt(channel, playing.stopMs) }.getOrNull()
             val now = System.currentTimeMillis()
             val length = (playing.stopMs - playing.startMs).coerceAtLeast(5 * 60_000L)
             val from = playing.stopMs
-            // The rest of the archive, up to "now": past that there is nothing left to play but live TV.
             val to = (next?.stopMs?.takeIf { it > from + 60_000L } ?: (from + length)).coerceAtMost(now)
             if (_catchup.value != playing) return@launch
             if (to - from < 60_000L || !playCatchup(channel, catchupPlaylist, next?.title, from, to)) {
@@ -431,15 +451,32 @@ class PlayerController(
     }
 
     /** The app left the screen: playback stops, and so does the sleep timer (it would close the app next time). */
-    fun onAppHidden() {
+    /** [resumeLater]: false when the viewer stopped it (Stop in the background-playback notification). */
+    fun onAppHidden(resumeLater: Boolean = true) {
         foreground = false
         if (System.currentTimeMillis() >= unlockedUntil) unlocked.value = false // locked channels ask again next time (unless "Stay unlocked" still runs)
         pinRequest.value = null
         setSleepTimer(null)
         consumeSleepDue()
         movedTo.clear() // the channel's own link gets its chance again next time
+        // GitHub #86: the live channel playing (or still loading) comes back with the app, not "Tap a channel".
+        hiddenWhile = _current.value?.takeIf { resumeLater && !vodActive && _catchup.value == null }?.let { it to lastUserAgent }
         stop()
     }
+
+    /** The live channel the app was playing when it left the screen, with its playlist's User-Agent. */
+    private var hiddenWhile: Pair<ChannelEntity, String?>? = null
+
+    /** Back on screen: the channel [onAppHidden] stopped plays again; false when there was none. */
+    fun resumeAfterHidden(): Boolean {
+        val (channel, userAgent) = hiddenWhile ?: return false
+        hiddenWhile = null
+        if (_current.value == null) tune(channel, userAgent)
+        return true
+    }
+
+    /** Nothing comes back with the app: another player took over the channel. */
+    fun forgetHidden() { hiddenWhile = null }
 
     /** The live channel stopped by [pauseForScreen], with its playlist's User-Agent. */
     private var stoppedForScreen: Pair<ChannelEntity, String?>? = null

@@ -1,6 +1,7 @@
 package app.tiviate
 
 import android.view.KeyEvent
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -71,6 +72,31 @@ class ArchiveTest {
         // The server answers the archive- and index- links with a page, as the reporter's does.
         rule.waitUntil(20_000) { graph.player.engine.state.value.isPlaying && graph.player.engine.currentUrl.orEmpty().contains("/channel/n595c8c2e/timeshift_abs-") }
         assertTrue("the token stays on the link", graph.player.engine.currentUrl.orEmpty().endsWith("?q=a"))
+        // GitHub reports #229: the info bar names the programme watched from the archive, not the one on air.
+        Remote.press(android.view.KeyEvent.KEYCODE_INFO)
+        rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("zap_banner") }
+        rule.waitUntil(3_000) { rule.onAllNodes(hasTestTag("zap_banner") and hasAnyDescendant(hasText("НТВ Show 2")), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        assertFalse("not the show on air", rule.onAllNodes(hasTestTag("zap_banner") and hasAnyDescendant(hasText("НТВ Show 3")), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    /** GitHub #153: while a programme plays from the archive, the channel list's programmes start on it, not on what's live. */
+    @Test
+    fun theChannelListShowsTheArchivedProgrammeThatPlays() {
+        Remote.left()
+        rule.waitUntil(3_000) { focusedOn("НТВ Show 2") }
+        Remote.ok()
+        rule.waitUntil(20_000) { graph.player.catchup.value != null && graph.player.engine.state.value.isPlaying }
+        rule.waitForIdle()
+        Remote.down()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("option_channels") }
+        rule.waitForIdle()
+        // Focus starts on Play/Pause, after it.
+        repeat(12) { if (runCatching { rule.onNode(hasTestTag("option_channels")).assertIsFocused() }.isFailure) { Remote.left(); rule.waitForIdle() } }
+        Remote.ok()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("channel_programme_about") }
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasTestTag("channel_programme_about") and hasText("Episode 2 of", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     @Test

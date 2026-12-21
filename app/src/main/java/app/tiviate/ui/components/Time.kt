@@ -1,6 +1,9 @@
 package app.tiviate.ui.components
 
 import android.text.format.DateFormat
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.platform.testTag
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -78,9 +81,9 @@ fun progressOf(startMs: Long, stopMs: Long, nowMs: Long): Float =
     if (stopMs <= startMs) 0f else ((nowMs - startMs).toFloat() / (stopMs - startMs)).coerceIn(0f, 1f)
 
 @Composable
-fun ProgressLine(progress: Float, modifier: Modifier = Modifier, height: Dp = 3.dp) {
+fun ProgressLine(progress: Float, modifier: Modifier = Modifier, height: Dp = 3.dp, color: androidx.compose.ui.graphics.Color = Tokens.Cyan) {
     Box(modifier.fillMaxWidth().height(height).clip(Tokens.SmallShape).background(Tokens.Outline)) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(Tokens.Cyan))
+        Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(color))
     }
 }
 
@@ -102,4 +105,24 @@ fun Spinner(size: Dp = 44.dp, modifier: Modifier = Modifier) {
             style = Stroke(stroke),
         )
     }
+}
+
+/** The guide's "New": a first showing (XMLTV `<new/>`), beside a programme's time (a TiviMate update's idea). */
+@androidx.compose.runtime.Composable
+fun NewBadge(modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier) {
+    androidx.tv.material3.Text(
+        app.tiviate.ui.t("New"),
+        // In a tight row it wrapped one letter per line (GitHub #97, Skates1616).
+        maxLines = 1, softWrap = false,
+        modifier = modifier.border(1.dp, app.tiviate.ui.theme.Tokens.Cyan, app.tiviate.ui.theme.Tokens.PillShape)
+            .padding(horizontal = 8.dp, vertical = 1.dp).testTag("programme_new"),
+        style = androidx.compose.ui.text.TextStyle(color = app.tiviate.ui.theme.Tokens.Cyan, fontSize = app.tiviate.ui.theme.Tokens.CaptionSize, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+    )
+}
+
+/** "45 min", "1 h 13 min", "2 h". */
+fun hoursMinutes(minutes: Int): String = when {
+    minutes < 60 -> app.tiviate.ui.tf("%d min", minutes)
+    minutes % 60 == 0 -> app.tiviate.ui.tf("%d h", minutes / 60)
+    else -> app.tiviate.ui.tf("%d h %d min", minutes / 60, minutes % 60)
 }

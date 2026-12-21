@@ -37,8 +37,16 @@ object Logs {
      * has it (an imd-tv idea, 0.7.4). Nothing is sent anywhere by itself.
      */
     fun keepCrash(dir: File, e: Throwable, version: String, atMs: Long) {
-        runCatching { File(dir, CRASH).writeText(clean("Tiviate $version crashed at ${java.util.Date(atMs)}\n" + e.stackTraceToString()).take(100_000)) }
+        runCatching { File(dir, CRASH).writeText(clean("${app.tiviate.APP_NAME} $version crashed at ${java.util.Date(atMs)} (${heap()})\n" + e.stackTraceToString()).take(100_000)) }
     }
+
+    // Fire TV crashes ran out of the heap (reports 280, 289) or the disk (SQLITE_FULL) and no report said how close it was.
+    private fun heap(): String = Runtime.getRuntime().let { "heap ${(it.totalMemory() - it.freeMemory()) / MB} of ${it.maxMemory() / MB} MB" }
+
+    internal fun resources(context: Context): String =
+        "${heap()} · storage free ${context.filesDir.usableSpace / MB} MB · database ${context.getDatabasePath("tiviate.db").length() / MB} MB"
+
+    private const val MB = 1024L * 1024L
 
     // An empty file (its write cut off by a full disk or a kill) is no crash: it sent empty crash reports (0.8.0).
     fun lastCrash(dir: File): String? = File(dir, CRASH).takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
@@ -66,9 +74,9 @@ object Logs {
             ProcessBuilder("logcat", "-d", "-v", "time", "--pid=${android.os.Process.myPid()}")
                 .redirectErrorStream(true).start().inputStream.bufferedReader().use { it.readText() }
         }.getOrDefault("")
-        "Tiviate ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE} · ${Build.MANUFACTURER} ${Build.MODEL}\n\n" +
+        "${app.tiviate.APP_NAME} ${BuildConfig.VERSION_NAME} · Android ${Build.VERSION.RELEASE} · ${Build.MANUFACTURER} ${Build.MODEL}\n${resources(context)}\n\n" +
             (crash?.let { "Last crash:\n$it\n\n" } ?: "") +
-            "Tiviate events:\n${EventLog.text()}\n\nSystem log:\n" + clean(log).takeLast(maxSystemLog)
+            "${app.tiviate.APP_NAME} events:\n${EventLog.text()}\n\nSystem log:\n" + clean(log).takeLast(maxSystemLog)
     }
 
     /** Opens the share sheet with the log (and the last crash, once); false when the log couldn't be written or nothing can receive it. */
@@ -80,7 +88,7 @@ object Logs {
         forgetCrash(context.filesDir)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri)
-            .putExtra(Intent.EXTRA_SUBJECT, "Tiviate log").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .putExtra(Intent.EXTRA_SUBJECT, "${app.tiviate.APP_NAME} log").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             // The share sheet reads the file too, for its preview: without the grant it logged "Permission Denial" (TOX3 report).
             .apply { clipData = android.content.ClipData.newRawUri("", uri) }
         return runCatching { context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess

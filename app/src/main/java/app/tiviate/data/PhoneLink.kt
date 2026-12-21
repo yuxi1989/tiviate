@@ -14,21 +14,24 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
  * "Easier with your phone": while a screen shows it, the TV serves a small page on the home network. The phone
  * opens it (QR code or address), and with the 4-digit code shown on the TV sends a playlist (login, link or M3U
  * file) or API keys, or (ORGANISE) organises the channels through [onAsk], whose answer goes back as JSON.
- * Only the right code is accepted; after [MAX_WRONG] wrong ones the TV shows a new code.
+ * Only the right code is accepted; after each [MAX_WRONG] wrong ones the TV shows a new code and refuses every code
+ * for a while, twice as long each time (see [checkCode]), so the 10,000 codes can't simply all be tried.
  */
 class PhoneLink(
     private val form: Form,
     private val onAsk: ((Map<String, String>) -> String)? = null,
+    /** Milliseconds from a clock that never jumps (not the wall clock); tests pass their own. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     private val onReceive: (Map<String, String>) -> Unit,
 ) {
-    enum class Form { PLAYLIST, KEYS, ORGANISE }
+    /** SYNC: another device on the Wi-Fi syncs with this one (Settings → Sync); it has no page of its own. */
+    enum class Form { PLAYLIST, KEYS, ORGANISE, SYNC, ASK }
 
     private val random = SecureRandom()
     private val _code = MutableStateFlow(newCode())
@@ -36,12 +39,19 @@ class PhoneLink(
     @Volatile var port = 0
         private set
     @Volatile private var server: ServerSocket? = null
-    private val wrong = AtomicInteger()
+    // Guessing: wrong codes since the last lock, locks so far, and when the current lock ends (by [clock]).
+    private val guard = Any()
+    private var wrong = 0
+    private var locks = 0
+    private var lockedUntil: Long? = null
 
     /** Starts listening (first free port of 8765–8775); false when none is free. */
-    fun start(): Boolean {
+    fun start(): Boolean = start(8765..8775)
+
+    /** Tests use port 0 (any free port), so another app on 8765 can't answer in this server's place. */
+    internal fun start(ports: IntRange): Boolean {
         if (server != null) return true
-        val ss = (8765..8775).firstNotNullOfOrNull { p -> runCatching { ServerSocket(p) }.getOrNull() } ?: return false
+        val ss = ports.firstNotNullOfOrNull { p -> runCatching { ServerSocket(p) }.getOrNull() } ?: return false
         server = ss
         port = ss.localPort
         thread(name = "phone-link", isDaemon = true) {
@@ -81,8 +91,10 @@ class PhoneLink(
             if (colon > 0 && line.substring(0, colon).trim().equals("Content-Length", ignoreCase = true)) length = line.substring(colon + 1).trim().toIntOrNull() ?: 0
         }
         when {
-            method == "GET" && path == "/" -> respond(out, 200, "text/html; charset=utf-8", if (form == Form.ORGANISE) organiserPage() else page())
+            method == "GET" && path == "/" -> respond(out, 200, "text/html; charset=utf-8", when (form) { Form.ORGANISE -> organiserPage(); Form.ASK -> askPage(); else -> page() })
             method == "POST" && (path == "/send" || (path == "/api" && onAsk != null)) -> {
+                // Locked: every code is refused anyway, so answer before reading (up to 40 MB of) a body to compare one.
+                lockLeft().takeIf { it > 0 }?.let { return tooMany(socket, input, out, it, length) }
                 if (length !in 0..MAX_BODY) return respond(out, 413, JSON, """{"ok":false}""")
                 val body = ByteArray(length)
                 var read = 0
@@ -92,11 +104,9 @@ class PhoneLink(
                     read += n
                 }
                 val fields = parseForm(String(body, 0, read, Charsets.UTF_8))
-                if (!MessageDigest.isEqual(fields["code"].orEmpty().trim().toByteArray(), code.value.toByteArray())) {
-                    if (wrong.incrementAndGet() >= MAX_WRONG) { wrong.set(0); _code.value = newCode() }
-                    return respond(out, 403, JSON, """{"ok":false}""")
-                }
-                wrong.set(0)
+                val waitMs = checkCode(fields["code"].orEmpty().trim())
+                if (waitMs > 0) return respond(out, 429, JSON, waitBody(waitMs))
+                if (waitMs < 0) return respond(out, 403, JSON, """{"ok":false}""")
                 if (path == "/api") {
                     val answer = runCatching { onAsk!!.invoke(fields - "code") }.getOrElse { """{"error":"failed"}""" }
                     return respond(out, 200, JSON, answer)
@@ -105,6 +115,46 @@ class PhoneLink(
                 respond(out, 200, JSON, """{"ok":true}""")
             }
             else -> respond(out, 404, "text/plain; charset=utf-8", "Not found")
+        }
+    }
+
+    /**
+     * 0 for the right code, -1 for a wrong one, or the milliseconds left while every code is refused. Each
+     * [MAX_WRONG] wrong codes start a lock of [FIRST_LOCK_MS], doubling up to [MAX_LOCK_MS]: about 35 guesses in the
+     * first hour, then 5 an hour, against 10,000 codes. A right code doesn't reset the count, or a guesser could
+     * slip 4 tries between each of the real phone's requests forever. Checked under a lock, so guesses sent at the
+     * same moment can't all be compared before the first lock starts; nothing sleeps, so no thread is held.
+     */
+    private fun checkCode(given: String): Long = synchronized(guard) {
+        val now = clock()
+        lockedUntil?.let { if (now < it) return it - now }
+        if (MessageDigest.isEqual(given.toByteArray(), code.value.toByteArray())) return 0
+        if (++wrong >= MAX_WRONG) {
+            wrong = 0
+            _code.value = newCode()
+            lockedUntil = now + (FIRST_LOCK_MS shl locks.coerceAtMost(20)).coerceAtMost(MAX_LOCK_MS)
+            locks++
+        }
+        -1
+    }
+
+    /** The milliseconds left of the current lock, or 0 when codes are being checked. Changes no count. */
+    private fun lockLeft(): Long = synchronized(guard) { lockedUntil?.let { (it - clock()).coerceAtLeast(0) } ?: 0 }
+
+    private fun waitBody(waitMs: Long) = """{"ok":false,"wait":${(waitMs + 999) / 1000}}"""
+
+    /**
+     * 429 without reading the body. Then up to 64 KB of what the client already sent is read and dropped (1 s at
+     * most), because closing with unread data resets the connection and a phone could lose the answer to that.
+     */
+    private fun tooMany(socket: Socket, input: InputStream, out: OutputStream, waitMs: Long, length: Int) {
+        respond(out, 429, JSON, waitBody(waitMs))
+        runCatching {
+            socket.shutdownOutput()
+            socket.soTimeout = 1_000
+            val buf = ByteArray(8_192)
+            var left = length.coerceIn(0, 65_536)
+            while (left > 0) { val n = input.read(buf, 0, minOf(buf.size, left)); if (n < 0) break; left -= n }
         }
     }
 
@@ -121,7 +171,7 @@ class PhoneLink(
 
     private fun respond(out: OutputStream, status: Int, type: String, body: String) {
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val reason = when (status) { 200 -> "OK"; 403 -> "Forbidden"; 404 -> "Not Found"; else -> "Error" }
+        val reason = when (status) { 200 -> "OK"; 403 -> "Forbidden"; 404 -> "Not Found"; 429 -> "Too Many Requests"; else -> "Error" }
         out.write("HTTP/1.1 $status $reason\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
         out.write(bytes)
         out.flush()
@@ -144,16 +194,16 @@ class PhoneLink(
                 <div id="xtream">${field(t("Server"), "server", "url", "http://provider.example:8080")}${field(t("Username"), "username")}${field(t("Password"), "password", "password")}</div>
                 <div id="m3u" class="hide">${field(t("Playlist address"), "url", "url", "http://…/playlist.m3u")}</div>
                 <div id="file" class="hide"><label for="m3ufile">${h(t("M3U file"))}</label><input id="m3ufile" type="file" accept=".m3u,.m3u8,.txt"></div>
-                <div id="stalker" class="hide">${field(t("Portal address"), "portal", "url", "http://portal.example/c/")}${field(t("MAC address"), "mac", "text", "00:1A:79:12:34:56")}</div>
+                <div id="stalker" class="hide">${field(t("Portal address"), "portal", "url", "http://portal.example/c/")}${field(t("MAC address"), "mac", "text", "00:1A:79:12:34:56")}${field(t("Serial number (optional)"), "sn")}${field(t("Device ID (optional)"), "device_id")}</div>
                 ${field(t("Name (optional)"), "name")}
             """
-            Form.KEYS -> field("TMDB", "tmdb") + field("OMDb", "omdb") + field("OpenSubtitles", "opensubtitles")
-            Form.ORGANISE -> ""
+            Form.KEYS -> field("TMDB", "tmdb") + field("OMDb", "omdb") + field("OpenSubtitles", "opensubtitles") + field(t("AI key"), "ai")
+            Form.ORGANISE, Form.SYNC, Form.ASK -> ""
         }
         val intro = if (form == Form.PLAYLIST) t("Send a playlist to your TV: your provider's login, a playlist link or an M3U file.")
             else t("Send your API keys to your TV. Fields you leave empty stay as they are.")
         return """<!doctype html><html lang="${h(I18n.current)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tiviate</title><style>
+<title>${app.tiviate.APP_NAME}</title><style>
 :root{color-scheme:dark}body{margin:0;font-family:system-ui,-apple-system,Roboto,sans-serif;background:#0b1220;color:#e8eef7}
 main{max-width:520px;margin:0 auto;padding:28px 16px 48px}h1{font-size:24px;margin:0 0 6px}p{color:#9fb0c6;margin:0 0 18px;line-height:1.5}
 label{display:block;font-size:14px;color:#9fb0c6;margin:16px 0 6px}
@@ -163,7 +213,7 @@ input:focus{outline:2px solid #3fd0e0;border-color:transparent}#code{font-size:2
 .tabs input{position:absolute;opacity:0;width:1px}.tabs label:has(input:checked){border-color:#3fd0e0;color:#3fd0e0}
 button{margin-top:24px;width:100%;padding:15px;border:0;border-radius:12px;background:#3fd0e0;color:#08131f;font-size:17px;font-weight:600}
 #status{margin-top:16px;min-height:24px;line-height:1.5}.hide{display:none}
-</style></head><body><main><h1>Tiviate</h1><p>${h(intro)}</p>
+</style></head><body><main><h1>${app.tiviate.APP_NAME}</h1><p>${h(intro)}</p>
 <form id="f">${field(t("Code shown on the TV"), "code", "text")}$fields
 <button type="submit">${h(t("Send to the TV"))}</button><div id="status" role="status"></div></form></main>
 <script>
@@ -185,12 +235,62 @@ $('f').addEventListener('submit', async e => {
   status.textContent = ${js(t("Sending…"))};
   try {
     const r = await fetch('/send', { method: 'POST', body: data });
-    status.textContent = r.ok ? ${js(t("Sent. Look at your TV."))} : r.status === 403 ? ${js(t("Wrong code. Check the code on the TV."))} : ${js(t("The TV couldn't take it. Try again."))};
+    status.textContent = r.ok ? ${js(t("Sent. Look at your TV."))} : r.status === 403 ? ${js(t("Wrong code. Check the code on the TV."))}
+      : r.status === 429 ? ${js(t("Too many wrong codes. Wait %d s, then type the new code shown on the TV."))}.replace('%d', (await r.json()).wait) : ${js(t("The TV couldn't take it. Try again."))};
   } catch (x) { status.textContent = ${js(t("Couldn't reach the TV. Is the phone on the same Wi-Fi?"))}; }
 });
 </script></body></html>"""
     }
 
+
+    /**
+     * Ask Tiviate from your phone (owner, 21 Dec; Fire TV keeps its microphone for Alexa): type, or speak with the phone
+     * keyboard's microphone or the browser's own, and the TV's assistant answers here and on the TV.
+     */
+    private fun askPage(): String {
+        fun h(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+        fun js(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("<", "\\u003c").replace(">", "\\u003e") + "\""
+        return """<!doctype html><html lang="${h(I18n.current)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${app.tiviate.APP_NAME}</title><style>
+:root{color-scheme:dark}body{margin:0;font-family:system-ui,-apple-system,Roboto,sans-serif;background:#0b1220;color:#e8eef7}
+main{max-width:640px;margin:0 auto;padding:24px 14px 48px}h1{font-size:24px;margin:0 0 6px}p{color:#9fb0c6;margin:0 0 14px;line-height:1.5}
+input,textarea{box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #2a3a52;background:#121c2e;color:#e8eef7;font-size:16px;width:100%}
+button{padding:10px 14px;border:1px solid #2a3a52;border-radius:9px;background:#121c2e;color:#e8eef7;font-size:15px}
+button.main{background:#3fd0e0;color:#08131f;border:0;font-weight:600}
+.q{background:#1c2940;border-radius:14px;padding:10px 14px;margin:14px 0 6px auto;max-width:85%;width:fit-content}.a{margin:0 0 6px;line-height:1.5}
+.hide{display:none}#status{min-height:22px;color:#3fd0e0}.bar{display:flex;gap:8px;margin-top:10px}
+</style></head><body><main><h1>${h(t("Ask Tiviate"))}</h1><p>${h(t("Type, or speak with your phone's microphone: the TV answers here and on screen."))}</p>
+<div id="login"><input id="code" inputmode="numeric" maxlength="4" placeholder="${h(t("Code shown on the TV"))}"> <div class="bar"><button class="main" id="open">${h(t("Open"))}</button></div></div>
+<div id="status" role="status"></div>
+<div id="app" class="hide"><div id="talk"></div>
+<textarea id="q" rows="2" placeholder="${h(t("Play the news, what films are on tonight, make the subtitles bigger…"))}"></textarea>
+<div class="bar"><button class="main" id="send">${h(t("Ask"))}</button><button id="mic" class="hide">🎤</button></div></div>
+</main><script>
+const $ = id => document.getElementById(id);
+let code = new URLSearchParams(location.search).get('code') || '';
+const say = s => $('status').textContent = s;
+async function api(action, extra) {
+  const r = await fetch('/api', { method: 'POST', body: new URLSearchParams(Object.assign({ code, action }, extra || {})) });
+  if (r.status === 403 || r.status === 429) {
+    const text = r.status === 429 ? ${js(t("Too many wrong codes. Wait %d s, then type the new code shown on the TV."))}.replace('%d', (await r.json()).wait) : ${js(t("Wrong code. Check the code on the TV."))};
+    $('app').classList.add('hide'); $('login').classList.remove('hide'); say(text); throw 0;
+  }
+  return r.json();
+}
+function line(cls, text) { const d = document.createElement('div'); d.className = cls; d.textContent = text; $('talk').append(d); d.scrollIntoView(); }
+async function ask() {
+  const q = $('q').value.trim(); if (!q) return;
+  $('q').value = ''; line('q', q); say(${js(t("Thinking…"))});
+  try { const r = await api('ask', { q }); say(''); line('a', r.answer || r.error || ''); } catch (e) { if (e !== 0) say(${js(t("Couldn't reach the TV."))}); }
+}
+async function open() { code = $('code').value.trim() || code; try { await api('hello'); $('login').classList.add('hide'); $('app').classList.remove('hide'); say(''); $('q').focus(); } catch (e) {} }
+$('open').onclick = open; $('send').onclick = ask;
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(); } });
+const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (Rec) { $('mic').classList.remove('hide'); $('mic').onclick = () => { const r = new Rec(); r.lang = document.documentElement.lang; r.onresult = e => { $('q').value = e.results[0][0].transcript; ask(); }; r.start(); }; }
+if (code) { $('code').value = code; open(); }
+</script></body></html>"""
+    }
 
     /**
      * Organise from your phone: groups (show or hide, rename, move) with their channels (show or hide, rename,
@@ -200,7 +300,7 @@ $('f').addEventListener('submit', async e => {
         fun h(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
         fun js(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("<", "\\u003c").replace(">", "\\u003e") + "\""
         return """<!doctype html><html lang="${h(I18n.current)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tiviate</title><style>
+<title>${app.tiviate.APP_NAME}</title><style>
 :root{color-scheme:dark}body{margin:0;font-family:system-ui,-apple-system,Roboto,sans-serif;background:#0b1220;color:#e8eef7}
 main{max-width:640px;margin:0 auto;padding:24px 14px 48px}h1{font-size:24px;margin:0 0 6px}h2{font-size:18px;margin:28px 0 8px}p{color:#9fb0c6;margin:0 0 14px;line-height:1.5}
 input{box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #2a3a52;background:#121c2e;color:#e8eef7;font-size:16px}
@@ -208,7 +308,7 @@ button{padding:9px 12px;border:1px solid #2a3a52;border-radius:9px;background:#1
 button.main{background:#3fd0e0;color:#08131f;border:0;font-weight:600;padding:12px 18px}
 .row{display:flex;align-items:center;gap:6px;padding:10px 0;border-bottom:1px solid #1c2940;flex-wrap:wrap}.row .name{flex:1;min-width:140px}
 .off .name{color:#6b7c93;text-decoration:line-through}.count{color:#9fb0c6;font-size:13px}.channels{margin:0 0 6px 14px}.hide{display:none}#status{min-height:22px;color:#3fd0e0}
-</style></head><body><main><h1>Tiviate</h1><p>${h(t("Organise this TV's channels and groups from your phone, or copy its setup to another TV."))}</p>
+</style></head><body><main><h1>${app.tiviate.APP_NAME}</h1><p>${h(t("Organise this TV's channels and groups from your phone, or copy its setup to another TV."))}</p>
 <div id="login"><input id="code" inputmode="numeric" maxlength="4" placeholder="${h(t("Code shown on the TV"))}"> <button class="main" id="open">${h(t("Open"))}</button></div>
 <div id="status" role="status"></div>
 <div id="app" class="hide"><h2>${h(t("Groups"))}</h2><div id="groups"></div>
@@ -222,7 +322,10 @@ let code = new URLSearchParams(location.search).get('code') || '';
 const say = s => $('status').textContent = s;
 async function api(action, extra) {
   const r = await fetch('/api', { method: 'POST', body: new URLSearchParams(Object.assign({ code, action }, extra || {})) });
-  if (r.status === 403) { $('app').classList.add('hide'); $('login').classList.remove('hide'); say(${js(t("Wrong code. Check the code on the TV."))}); throw 0; }
+  if (r.status === 403 || r.status === 429) {
+    const text = r.status === 429 ? ${js(t("Too many wrong codes. Wait %d s, then type the new code shown on the TV."))}.replace('%d', (await r.json()).wait) : ${js(t("Wrong code. Check the code on the TV."))};
+    $('app').classList.add('hide'); $('login').classList.remove('hide'); say(text); throw 0;
+  }
   return r.json();
 }
 function button(label, onClick) { const b = document.createElement('button'); b.textContent = label; b.onclick = onClick; return b; }
@@ -261,7 +364,7 @@ async function open() {
 $('open').onclick = () => { code = $('code').value.trim(); open(); };
 $('backup').onclick = async () => {
   const text = JSON.stringify(await api('backup'));
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = 'tiviate-backup.json'; a.click();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' })); a.download = '${app.tiviate.APP_NAME.lowercase()}-backup.json'; a.click();
 };
 $('addGuide').onclick = async () => {
   const url = $('guide').value.trim(); if (!url) return;
@@ -285,6 +388,8 @@ if (code) open();
         /** Big enough for an M3U with tens of thousands of channels. */
         private const val MAX_BODY = 40 * 1024 * 1024
         private const val MAX_WRONG = 5
+        private const val FIRST_LOCK_MS = 30_000L
+        private const val MAX_LOCK_MS = 3_600_000L
 
         fun parseForm(body: String): Map<String, String> = body.split('&').filter { it.isNotEmpty() }.associate { pair ->
             val i = pair.indexOf('=')

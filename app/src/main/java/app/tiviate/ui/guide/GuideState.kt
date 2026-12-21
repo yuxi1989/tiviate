@@ -83,8 +83,12 @@ class GuideState(
             if (target < minStartMs) return
             val block = blockAt(programmesInRow, target)
             focused = block
-            if (block.stopMs <= viewStartMs) viewStartMs = clampView(floorToSlot(maxOf(block.startMs, minStartMs)))
-            focusTimeMs = maxOf(block.startMs, viewStartMs)
+            // Back onto a show that began before the view: its start comes into view, and the show on air brings the view
+            // back to now's half hour, where the guide opens (it stayed scrolled ahead while any part of the show was in view).
+            val onAir = block.startMs <= clockMs && clockMs < block.stopMs
+            if (block.startMs < viewStartMs) viewStartMs = clampView(floorToSlot(if (onAir) clockMs else maxOf(block.startMs, minStartMs)))
+            // On the show on air, Up/Down then land on what is on now in the other rows (not on what ended since the half hour).
+            focusTimeMs = if (onAir) clockMs else maxOf(block.startMs, viewStartMs)
         }
     }
 
@@ -109,6 +113,18 @@ class GuideState(
     fun panBy(ms: Long) {
         followsNow = false
         viewStartMs = clampView(viewStartMs + ms)
+    }
+
+    /**
+     * The phone guide dragged [shiftPx] (right is earlier) on a strip [stripPx] wide. Whole [stepMs] steps move the
+     * view; the rest comes back, in pixels, to be drawn as a slide (GitHub #89: it moved by steps, not smoothly).
+     * At either end of the guide there is nothing left to slide.
+     */
+    fun drag(shiftPx: Float, stripPx: Float, stepMs: Long): Float {
+        val reachable = clampView(viewStartMs + (-shiftPx / stripPx * windowMs).toLong()) - viewStartMs
+        val step = reachable / stepMs * stepMs
+        if (step != 0L) panBy(step)
+        return -(reachable - step).toFloat() / windowMs * stripPx
     }
 
     fun jumpHours(hours: Int, programmesInRow: List<ProgrammeEntity>) {

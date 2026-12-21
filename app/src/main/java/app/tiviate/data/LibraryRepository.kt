@@ -17,6 +17,9 @@ import app.tiviate.data.db.TitlePrefEntity
 import app.tiviate.data.db.VodMarkEntity
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.transformLatest
 import app.tiviate.core.meta.Kind
@@ -54,11 +57,31 @@ data class VodPlay(
 data class Resume(val progress: WatchProgressEntity, val next: VodPlay? = null)
 
 /** Movies & Series of Xtream accounts: details and episodes on demand, and where the viewer stopped. */
-class LibraryRepository(private val db: TiviateDatabase, private val http: OkHttpClient) {
+class LibraryRepository(
+    private val db: TiviateDatabase,
+    private val http: OkHttpClient,
+    private val stalker: app.tiviate.data.stalker.StalkerPortal = app.tiviate.data.stalker.StalkerPortal(http),
+) {
 
     fun count(playlistId: Long) = db.vod().libraryCount(playlistId)
+    fun seriesCount(playlistId: Long) = db.vod().seriesCount(playlistId)
+
+    /**
+     * The playlist Movies & Series show: the one in use when it has films or series, otherwise the first enabled one that
+     * does (Reddit, n8th8n: live TV from an M3U link, films from an Xtream account beside it). Null: none has any.
+     */
+    fun libraryPlaylist(activeId: Long?): Flow<Long?> = activeId?.let { db.vod().libraryPlaylist(it).distinctUntilChanged() } ?: flowOf(null)
+
+    /** How many films and series Movies & Series show for [activeId] ([libraryPlaylist]'s). */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun shownCount(activeId: Long?): Flow<Int> = libraryPlaylist(activeId).flatMapLatest { it?.let(::count) ?: flowOf(0) }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun shownSeriesCount(activeId: Long?): Flow<Int> = libraryPlaylist(activeId).flatMapLatest { it?.let(::seriesCount) ?: flowOf(0) }
 
     suspend fun movieDetails(p: PlaylistEntity, streamId: Long): XtreamDetails = withContext(Dispatchers.IO) {
+        // shortcut: a portal's film list has no separate details call here; the page shows what the list gave.
+        if (p.type == PlaylistType.STALKER) return@withContext XtreamDetails()
         runCatching {
             http.getOrThrow(XtreamUrls.api(creds(p), "get_vod_info") + "&vod_id=$streamId", p.userAgent, "Film").use { XtreamVodJson.movieDetails(it.body.source()) }
         }.getOrDefault(XtreamDetails())
@@ -66,17 +89,46 @@ class LibraryRepository(private val db: TiviateDatabase, private val http: OkHtt
 
     /** Throws when the provider can't be reached (the page then offers to try again). */
     suspend fun seriesInfo(p: PlaylistEntity, seriesId: Long, client: OkHttpClient = http): XtreamSeriesInfo = withContext(Dispatchers.IO) {
-        client.getOrThrow(XtreamUrls.api(creds(p), "get_series_info") + "&series_id=$seriesId", p.userAgent, "Series").use { XtreamVodJson.seriesInfo(it.body.source()) }
+        val info = if (p.type == PlaylistType.STALKER) portalSeriesInfo(p, seriesId)
+        else client.getOrThrow(XtreamUrls.api(creds(p), "get_series_info") + "&series_id=$seriesId", p.userAgent, "Series").use { XtreamVodJson.seriesInfo(it.body.source()) }
+        // Some providers list an episode twice in a season: the season's list closed Tiviate (report #251) and "next" replayed it.
+        info.copy(episodes = info.episodes.distinctBy { it.season to it.id })
     }
 
     fun moviePlay(p: PlaylistEntity, m: MovieEntity, startAtMs: Long) =
-        VodPlay(p.id, movieKey(m.streamId), m.name, m.poster, XtreamUrls.movie(creds(p), m.streamId, m.extension), null, startAtMs, p.userAgent)
+        if (p.type == PlaylistType.STALKER) {
+            // A portal film keeps the portal's command where an Xtream film keeps its file type (GitHub #108).
+            VodPlay(p.id, movieKey(m.streamId), m.name, m.poster, app.tiviate.data.stalker.StalkerLinks.vod(p.id, m.extension), null, startAtMs, portalAgent(p))
+        } else {
+            VodPlay(p.id, movieKey(m.streamId), m.name, m.poster, XtreamUrls.movie(creds(p), m.streamId, m.extension), null, startAtMs, p.userAgent)
+        }
 
     fun episodePlay(p: PlaylistEntity, seriesId: Long, seriesName: String, e: XtreamEpisode, poster: String?, startAtMs: Long) = VodPlay(
         p.id, episodeKey(e.id), "$seriesName · S${e.season} E${e.episode} · ${e.title}", e.image ?: poster,
-        XtreamUrls.episode(creds(p), e.id, e.extension), seriesId, startAtMs, p.userAgent,
+        if (p.type == PlaylistType.STALKER) app.tiviate.data.stalker.StalkerLinks.vod(p.id, e.extension, e.episode) else XtreamUrls.episode(creds(p), e.id, e.extension),
+        seriesId, startAtMs, if (p.type == PlaylistType.STALKER) portalAgent(p) else p.userAgent,
         seriesName = seriesName, season = e.season, episode = e.episode,
     )
+
+    /** A portal's streams want the MAG box's User-Agent when the playlist sets none (as its channels). */
+    private fun portalAgent(p: PlaylistEntity) = p.userAgent ?: app.tiviate.data.stalker.StalkerPortal.MAG_AGENT
+
+    /**
+     * A portal series' episodes, from its seasons (GitHub #108): each season's command plays its episodes by number. The
+     * episode ids are made from the series, season and number (the portal has none), unique within the playlist.
+     */
+    private fun portalSeriesInfo(p: PlaylistEntity, seriesId: Long): XtreamSeriesInfo {
+        val portal = p.url ?: throw java.io.IOException("No portal address")
+        val mac = p.xtreamUser ?: throw java.io.IOException("No MAC address")
+        val seasons = stalker.seasons(portal, mac, p.userAgent, p.xtreamPass, seriesId.toString())
+        if (seasons.isEmpty()) throw java.io.IOException("The portal sent no seasons for this series")
+        val episodes = seasons.flatMap { s ->
+            s.episodes.map { n ->
+                XtreamEpisode(seriesId * 1_000_000 + s.number * 1_000L + n, s.number, n, app.tiviate.ui.tf("Episode %d", n), s.cmd, null, null, null)
+            }
+        }
+        return XtreamSeriesInfo(XtreamDetails(), episodes)
+    }
 
     suspend fun progress(playlistId: Long, key: String): WatchProgressEntity? = db.vod().progress(playlistId, key)
     /** In parts: Android 9's SQLite takes at most 999 values in one query, and a long series has more episodes. */
@@ -98,6 +150,24 @@ class LibraryRepository(private val db: TiviateDatabase, private val http: OkHtt
         val next = episodes.getOrNull(i + 1) ?: return null
         val at = db.vod().progress(p.id, episodeKey(next.id))?.takeIf { !it.finished }?.positionMs ?: 0
         return episodePlay(p, series.seriesId, series.name, next, series.cover, at)
+    }
+
+    /** Every episode of [item]'s series (by season, then number), each from where the viewer stopped: the player's Episodes list. */
+    suspend fun episodesOf(item: VodPlay): List<VodPlay> {
+        val seriesId = item.seriesId ?: return emptyList()
+        val p = db.playlists().get(item.playlistId) ?: return emptyList()
+        val series = db.vod().seriesItem(p.id, seriesId) ?: return emptyList()
+        val episodes = seriesInfo(p, seriesId).episodes.sortedWith(compareBy({ it.season }, { it.episode }))
+        val progress = progressFor(p.id, episodes.map { episodeKey(it.id) }).first().associateBy { it.itemKey }
+        return episodes.map { e -> episodePlay(p, seriesId, series.name, e, series.cover, progress[episodeKey(e.id)]?.takeIf { !it.finished }?.positionMs ?: 0) }
+    }
+
+    /** "Mark season watched": each of [episodes] counts as watched, in order, so the next one comes after the last. */
+    suspend fun markWatched(p: PlaylistEntity, s: SeriesEntity, episodes: List<XtreamEpisode>, now: Long = System.currentTimeMillis()) {
+        episodes.sortedWith(compareBy({ it.season }, { it.episode })).forEachIndexed { i, e ->
+            val play = episodePlay(p, s.seriesId, s.name, e, s.cover, 0)
+            db.vod().saveProgress(WatchProgressEntity(p.id, play.itemKey, play.title, play.poster, 0, (e.durationSec ?: 0) * 1000L, now + i, s.seriesId, true))
+        }
     }
 
     /** What "Watch now" plays for a series: where the viewer stopped, the episode after a finished one, or the first. */
@@ -187,10 +257,17 @@ class LibraryRepository(private val db: TiviateDatabase, private val http: OkHtt
     suspend fun setGroupsHidden(playlistId: Long, series: Boolean, names: List<String?>, hidden: Boolean, now: Long = System.currentTimeMillis()) =
         db.withTransaction {
             for (name in names) {
-                val key = (if (series) "scat:" else "mcat:") + name.orEmpty()
+                val key = groupKey(series, name)
                 if (hidden) db.vod().addMark(VodMarkEntity(playlistId, key, HIDDEN_GROUP, now)) else db.vod().removeMark(playlistId, key, HIDDEN_GROUP)
             }
         }
+
+    /** Groups in the viewer's order (Manage groups → Reorder groups); a group the provider adds later goes last. */
+    suspend fun reorderGroups(playlistId: Long, series: Boolean, ordered: List<String?>) = db.withTransaction {
+        ordered.forEachIndexed { i, name -> db.vod().addMark(VodMarkEntity(playlistId, groupKey(series, name), GROUP_POSITION, i.toLong())) }
+    }
+    suspend fun resetGroupOrder(playlistId: Long, series: Boolean) = db.vod().removeMarks(playlistId, GROUP_POSITION, groupKey(series, ""))
+    private fun groupKey(series: Boolean, name: String?) = (if (series) "scat:" else "mcat:") + name.orEmpty()
 
     // --- What Tiviate remembers per film or series
     suspend fun pref(playlistId: Long, titleKey: String): TitlePrefEntity? = db.vod().pref(playlistId, titleKey)
@@ -223,6 +300,7 @@ class LibraryRepository(private val db: TiviateDatabase, private val http: OkHtt
         const val FAVORITE = 1
         const val HIDDEN_GROUP = 2
         const val REMOVED_FROM_RESUME = 3
+        const val GROUP_POSITION = 4
 
         fun creds(p: PlaylistEntity) = requireNotNull(libraryCreds(p))
 

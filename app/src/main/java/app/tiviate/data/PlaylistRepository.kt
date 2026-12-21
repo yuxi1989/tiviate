@@ -22,6 +22,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -47,14 +49,28 @@ class PlaylistRepository(
     private val appUpdatedAt: () -> Long = { 0L },
     /** "Tidier channel names" (Settings, off by default). */
     private val plainNames: suspend () -> Boolean = { false },
+    /** How long Delete waits for a playlist update to finish before it deletes anyway (GitHub #90). */
+    private val deleteWaitMs: Long = 10_000,
 ) {
-    val playlists: Flow<List<PlaylistEntity>> = db.playlists().observeAll()
+    /**
+     * Playlists being deleted leave the list at once: a 174,000-channel playlist took long enough to delete that Delete
+     * seemed to do nothing, and tapping it again started a second delete (GitHub #164).
+     */
+    private val deleting = kotlinx.coroutines.flow.MutableStateFlow<Set<Long>>(emptySet())
+
+    val playlists: Flow<List<PlaylistEntity>> = kotlinx.coroutines.flow.combine(db.playlists().observeAll(), deleting) { all, gone ->
+        if (gone.isEmpty()) all else all.filter { it.id !in gone }
+    }
 
     /**
-     * One writer at a time: overlapping syncs would delete each other's freshly written channels
-     * (stale-stamp cleanup) and write into the same next guide generation.
+     * One writer at a time per kind: overlapping playlist loads would delete each other's freshly written channels
+     * (stale-stamp cleanup), overlapping guide loads would write into the same next guide generation. Each kind has
+     * its own lock, so a big guide (or a long Movies & Series list) still downloading never holds up loading or
+     * deleting a playlist (GitHub #90: a new playlist sat on "Connecting to your provider" and Delete did nothing).
      */
     private val syncLock = Mutex()
+    private val guideLock = Mutex()
+    private val libraryLock = Mutex()
 
     suspend fun get(id: Long): PlaylistEntity? = db.playlists().get(id)
 
@@ -66,7 +82,8 @@ class PlaylistRepository(
     suspend fun addM3uFile(name: String, uri: String, epgUrl: String?): Long =
         db.playlists().insert(PlaylistEntity(name = name, type = PlaylistType.M3U_FILE, url = uri, epgUrl = epgUrl.blankToNull()))
 
-    suspend fun addXtream(name: String, creds: XtreamCredentials, preferHls: Boolean, userAgent: String? = null): Long =
+    /** [backups]: the provider's other addresses, as typed ([app.tiviate.core.xtream.XtreamServers.parse]). */
+    suspend fun addXtream(name: String, creds: XtreamCredentials, preferHls: Boolean, userAgent: String? = null, backups: String? = null): Long =
         db.playlists().insert(
             PlaylistEntity(
                 name = name,
@@ -76,17 +93,21 @@ class PlaylistRepository(
                 xtreamPass = creds.password,
                 preferHls = preferHls,
                 userAgent = userAgent.blankToNull(),
+                xtreamBackupServers = backupList(backups),
             ),
         )
 
+    private fun backupList(text: String?) = app.tiviate.core.xtream.XtreamServers.parse(text).joinToString(", ").ifEmpty { null }
+
     /** A Stalker portal: its address (as the provider wrote it) and the MAC address the provider registered. */
-    suspend fun addStalker(name: String, portal: String, mac: String, userAgent: String? = null): Long =
+    /** [box]: the serial number and device ID some portals check ([app.tiviate.data.stalker.StalkerBox]), or null. */
+    suspend fun addStalker(name: String, portal: String, mac: String, userAgent: String? = null, box: String? = null): Long =
         db.playlists().insert(
-            PlaylistEntity(name = name, type = PlaylistType.STALKER, url = portal.trim(), xtreamUser = mac, userAgent = userAgent.blankToNull()),
+            PlaylistEntity(name = name, type = PlaylistType.STALKER, url = portal.trim(), xtreamUser = mac, xtreamPass = box, userAgent = userAgent.blankToNull()),
         )
 
-    suspend fun updateStalker(id: Long, name: String, portal: String, mac: String, userAgent: String?) = edit(id) {
-        it.copy(name = name.trim().ifEmpty { it.name }, url = portal.trim(), xtreamUser = mac, userAgent = userAgent.blankToNull())
+    suspend fun updateStalker(id: Long, name: String, portal: String, mac: String, userAgent: String?, box: String? = null) = edit(id) {
+        it.copy(name = name.trim().ifEmpty { it.name }, url = portal.trim(), xtreamUser = mac, xtreamPass = box, userAgent = userAgent.blankToNull())
     }
 
     /** Saves edited details; the next sync uses them (favorites and history follow the channels' stable keys). */
@@ -140,7 +161,7 @@ class PlaylistRepository(
     }
 
     /** [preferHls] / [userAgent] null = keep as is; a blank User-Agent clears it. */
-    suspend fun updateXtream(id: Long, name: String, creds: XtreamCredentials, preferHls: Boolean? = null, userAgent: String? = null) = edit(id) {
+    suspend fun updateXtream(id: Long, name: String, creds: XtreamCredentials, preferHls: Boolean? = null, userAgent: String? = null, backups: String? = null) = edit(id) {
         it.copy(
             name = name.trim().ifEmpty { it.name },
             xtreamServer = XtreamUrls.normalizeServer(creds.server),
@@ -148,6 +169,7 @@ class PlaylistRepository(
             xtreamPass = creds.password,
             preferHls = preferHls ?: it.preferHls,
             userAgent = if (userAgent == null) it.userAgent else userAgent.blankToNull(),
+            xtreamBackupServers = if (backups == null) it.xtreamBackupServers else backupList(backups),
         )
     }
 
@@ -159,20 +181,18 @@ class PlaylistRepository(
     /** Playlist first, then its guide. Guide failures are recorded per source and never fail the playlist. */
     fun sync(playlistId: Long): Flow<SyncProgress> = channelFlow {
         send(SyncProgress.Channels(0))
-        syncLock.withLock {
-            try {
-                playlistSyncer.sync(playlistId) { trySend(SyncProgress.Channels(it)) }
-                send(SyncProgress.Guide(0))
-                epgSyncer.syncForPlaylist(playlistId) { trySend(SyncProgress.Guide(it)) }
-                send(SyncProgress.Done)
-                EventLog.note("Playlist", "$playlistId loaded")
-                syncLibraryLater(playlistId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                EventLog.note("Playlist", "$playlistId failed: ${e.message ?: e.javaClass.simpleName}")
-                send(SyncProgress.Failed(e.message ?: "Sync failed"))
-            }
+        try {
+            syncLock.withLock { playlistSyncer.sync(playlistId) { trySend(SyncProgress.Channels(it)) } }
+            send(SyncProgress.Guide(0))
+            guideLock.withLock { epgSyncer.syncForPlaylist(playlistId) { trySend(SyncProgress.Guide(it)) } }
+            send(SyncProgress.Done)
+            EventLog.note("Playlist", "$playlistId loaded")
+            syncLibraryLater(playlistId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            EventLog.note("Playlist", "$playlistId failed: ${e.message ?: e.javaClass.simpleName}")
+            send(SyncProgress.Failed(e.message ?: "Sync failed"))
         }
     }
 
@@ -185,10 +205,10 @@ class PlaylistRepository(
 
     private fun syncLibraryLater(playlistId: Long) {
         val syncer = librarySyncer ?: return
-        scope?.launch { syncLock.withLock { runCatching { syncer.sync(playlistId) } } }
+        scope?.launch { libraryLock.withLock { runCatching { syncer.sync(playlistId) } } }
     }
 
-    suspend fun refreshGuide(playlistId: Long) = syncLock.withLock { epgSyncer.syncForPlaylist(playlistId) }
+    suspend fun refreshGuide(playlistId: Long) = guideLock.withLock { epgSyncer.syncForPlaylist(playlistId) }
 
     /** The guide update running now (any of them: Settings, the daily one, a playlist's), null when none. */
     val guideProgress get() = epgSyncer.progress
@@ -253,7 +273,7 @@ class PlaylistRepository(
     }
 
     /** "Clear guide data": every programme goes and the guide loads again from scratch. */
-    suspend fun clearGuide(playlistId: Long) = syncLock.withLock {
+    suspend fun clearGuide(playlistId: Long) = guideLock.withLock {
         val sources = db.epg().observeSources().first()
         db.withTransaction { sources.forEach { db.epg().deleteProgrammes(it.id) } }
         sources.forEach { s -> db.epg().source(s.id)?.let { db.epg().updateSource(it.copy(lastSyncAt = null)) } }
@@ -286,11 +306,11 @@ class PlaylistRepository(
 
     suspend fun clearHistory(playlistId: Long) = db.history().clear(playlistId)
 
-    suspend fun syncAll() = syncLock.withLock {
+    suspend fun syncAll() {
         val enabled = db.playlists().all().filter { it.enabled }.map { it.id }
-        for (id in enabled) runCatching { playlistSyncer.sync(id) }
-        runCatching { epgSyncer.syncPlaylists(enabled) } // shared guide links download once
-        for (id in enabled) runCatching { librarySyncer?.sync(id) }
+        syncLock.withLock { for (id in enabled) runCatching { playlistSyncer.sync(id) } }
+        guideLock.withLock { runCatching { epgSyncer.syncPlaylists(enabled) } } // shared guide links download once
+        libraryLock.withLock { for (id in enabled) runCatching { librarySyncer?.sync(id) } }
     }
 
     /**
@@ -298,15 +318,17 @@ class PlaylistRepository(
      * under [mode], then the guide. At start the guide only updates when [guideOnStart] is on and it
      * is over an hour old, or when a playlist was just reloaded.
      */
-    suspend fun scheduledUpdate(mode: PlaylistUpdate, atStart: Boolean, guideOnStart: Boolean) = syncLock.withLock {
+    suspend fun scheduledUpdate(mode: PlaylistUpdate, atStart: Boolean, guideOnStart: Boolean) {
         val enabled = db.playlists().all().filter { it.enabled }
         val now = clock()
         val due = enabled.filter { SyncScheduler.playlistDue(mode, it.lastSyncAt, now, atStart, appUpdatedAt()) }
-        for (p in due) runCatching { playlistSyncer.sync(p.id) }
-        if (!atStart || due.isNotEmpty() || SyncScheduler.shouldSyncOnStart(guideOnStart, oldestGuideUpdate(enabled), now)) {
-            runCatching { epgSyncer.syncPlaylists(enabled.map { it.id }) } // shared guide links download once
+        // Only playlists that did reload bring the guide along: one whose server is gone stays due, and its failed reload
+        // made every start and every return from the home screen download all the guides again (Fire TV reports 280–295).
+        val reloaded = syncLock.withLock { due.filter { p -> runCatching { playlistSyncer.sync(p.id) }.isSuccess } }
+        if (!atStart || reloaded.isNotEmpty() || SyncScheduler.shouldSyncOnStart(guideOnStart, oldestGuideUpdate(enabled), now)) {
+            guideLock.withLock { runCatching { epgSyncer.syncPlaylists(enabled.map { it.id }) } } // shared guide links download once
         }
-        for (p in due) runCatching { librarySyncer?.sync(p.id) }
+        libraryLock.withLock { for (p in reloaded) runCatching { librarySyncer?.sync(p.id) } }
     }
 
     /** Is there anything for the start-up update to do? */
@@ -321,10 +343,39 @@ class PlaylistRepository(
     private suspend fun oldestGuideUpdate(playlists: List<PlaylistEntity>): Long? {
         val sources = playlists.flatMap { db.epg().sourcesFor(it.id) }.filter { it.enabled }
         if (sources.isEmpty()) return playlists.minOfOrNull { it.lastSyncAt ?: return null }
-        return sources.minOf { it.lastSyncAt ?: return null }
+        // A source that keeps failing (HTTP 512 on a Fire TV, reports 283–295) never gets a newer time: it isn't counted while
+        // others work, or every start and wake downloaded all the other guides again. The scheduled update still tries it.
+        return sources.filter { it.lastError == null }.ifEmpty { sources }.minOf { it.lastSyncAt ?: return null }
     }
 
-    suspend fun delete(playlistId: Long) = syncLock.withLock {
+    /**
+     * Waits for a playlist load that may be writing this playlist's channels, but not for ever: one that hangs (a
+     * stuck link, a picture picked as the playlist file) must not leave a playlist that can't be deleted (GitHub #90).
+     * A load that ends after the delete leaves nothing behind (the syncers check that their playlist still exists).
+     */
+    suspend fun delete(playlistId: Long) {
+        // A second tap while it runs starts no second delete.
+        if (playlistId in deleting.getAndUpdate { it + playlistId }) return
+        try { deleteOnce(playlistId) } finally { deleting.update { it - playlistId } }
+    }
+
+    private suspend fun deleteOnce(playlistId: Long) {
+        // tryLock, not lock() inside a timeout: a timeout landing just after lock() succeeded would keep the lock.
+        val started = System.nanoTime()
+        var locked = syncLock.tryLock()
+        while (!locked && System.nanoTime() - started < deleteWaitMs * 1_000_000) {
+            kotlinx.coroutines.delay(50)
+            locked = syncLock.tryLock()
+        }
+        if (!locked) EventLog.note("Playlist", "$playlistId deleted while a load was still running")
+        try {
+            deleteRows(playlistId)
+        } finally {
+            if (locked) syncLock.unlock()
+        }
+    }
+
+    private suspend fun deleteRows(playlistId: Long) {
         db.withTransaction {
             db.epg().autoSource(playlistId)?.let { src ->
                 db.epg().deleteProgrammes(src.id)

@@ -15,7 +15,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
+import kotlin.math.roundToInt
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -38,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -53,6 +62,8 @@ import app.tiviate.data.hiddenKey
 import app.tiviate.data.UpDownMode
 import app.tiviate.ui.organise.ChannelSheet
 import app.tiviate.ui.organise.SheetTarget
+import app.tiviate.ui.guide.onAirIndex
+import app.tiviate.ui.guide.rememberChannelProgrammes
 import app.tiviate.player.ExternalPlayer
 import app.tiviate.ui.LocalGraph
 import app.tiviate.ui.LocalNavigator
@@ -75,12 +86,22 @@ fun PlayerScreen() {
     // On a phone this screen is the sideways fullscreen view; Back and "Exit fullscreen" turn it upright.
     // (Tablets held sideways work like a TV, unless Tiviate's fullscreen button turned the screen.)
     val formFactor = app.tiviate.ui.LocalFormFactor.current
-    val phoneFullscreen = formFactor == app.tiviate.ui.FormFactor.PHONE ||
-        (formFactor == app.tiviate.ui.FormFactor.TABLET && app.tiviate.ui.phone.Rotation.buttonFullscreen)
+    val phoneFullscreen = (formFactor == app.tiviate.ui.FormFactor.PHONE ||
+        (formFactor == app.tiviate.ui.FormFactor.TABLET && app.tiviate.ui.phone.Rotation.buttonFullscreen)) &&
+        app.tiviate.ui.phone.Rotation.canTurnUpright(context) // a car screen (GitHub #155) gets the TV's fullscreen
     fun leaveFullscreen() { (context as? Activity)?.let { app.tiviate.ui.phone.Rotation.fullscreen(it, on = false) } }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    // "Screen off" (Reddit, for music channels): black over everything, the sound goes on; the next key or tap undoes it,
+    // and that key's release is swallowed too, so the waking press does nothing else.
+    var screenOff by remember { mutableStateOf(false) }
+    var wakeKey by remember { mutableStateOf<Int?>(null) }
+    // While swiping at the side: which (-1 brightness, 1 volume) and how much (0..1), shown in Tiviate's own indicator.
+    var sideLevel by remember { mutableStateOf<Pair<Int, Float>?>(null) }
+    LaunchedEffect(sideLevel) { if (sideLevel != null) { kotlinx.coroutines.delay(900); sideLevel = null } }
 
     val playback by engine.state.collectAsStateWithLifecycle()
+    // Discussion #167: the size each source played at, for the Sources list (keyed as the player names it).
+    LaunchedEffect(playback.channelKey, playback.videoHeight) { playback.channelKey?.takeIf { playback.videoHeight > 0 }?.let { vm.seenHeights[it] = playback.videoHeight } }
     val overlay by vm.overlay.collectAsStateWithLifecycle()
     val current by vm.current.collectAsStateWithLifecycle()
     val pending by vm.pending.collectAsStateWithLifecycle()
@@ -118,6 +139,7 @@ fun PlayerScreen() {
         }
     }
     val settings by graph.settings.screenSettings.collectAsStateWithLifecycle(AppSettings())
+    val showCatchup = app.tiviate.ui.guide.rememberShowCatchup(playlist?.id, settings.showCatchupGroup)
 
     val rootFocus = remember { FocusRequester() }
     val okPress = remember { LongPressDetector() }
@@ -175,7 +197,8 @@ fun PlayerScreen() {
 
     // The TV guide, or the channel list when the viewer turned the guide off.
     // Opened from the video (Right, the Guide key, a card or button): Back in the guide comes back here (GitHub #63).
-    fun openGuide() { if (settings.guideScreen) { app.tiviate.ui.guide.GuideLaunch.fromVideo = true; nav.push(Screen.Guide) } else openPanel(categories = false) }
+    fun showGuide() { app.tiviate.ui.guide.GuideLaunch.fromVideo = true; nav.push(Screen.Guide) }
+    fun openGuide() { if (settings.guideScreen) showGuide() else openPanel(categories = false) }
 
     // The player options: the cards in the options row, and the actions remote buttons can be given (Settings → Remote buttons).
     // Reddit (AXO831): the channels watched before the previous one, as cards after it (shown and hidden with it).
@@ -183,33 +206,52 @@ fun PlayerScreen() {
         value = vm.earlierChannels(setOfNotNull(current?.id, graph.player.previous.value?.id))
     }
 
+    val libraryCount by remember(playlist?.id) { graph.library.shownCount(playlist?.id) }.collectAsStateWithLifecycle(0)
+    val hasRecordings by remember { graph.db.recordings().observeAll() }.collectAsStateWithLifecycle(emptyList())
+    val kidsOn by graph.profiles.kidsOn.collectAsStateWithLifecycle(false)
+
     fun optionItems(subtitle: String): List<OptionItem> {
         fun pick(tag: String, kind: PickerKind) { vm.lastOptionTag = tag; vm.open(Overlay.Picker(kind)) }
         val ch = current
         return listOfNotNull(
             OptionItem("option_channels", t("Channels"), null) { vm.lastOptionTag = "option_channels"; openPanel(categories = false) },
-            if (settings.guideScreen) OptionItem("option_guide", t("TV guide"), null) { vm.close(); openGuide() } else null,
+            // With the guide turned off it stays here when the playlist has one: Right and Back keep their guide-less ways,
+            // and Back from it returns to the channel (Reddit, Vincenz-G).
+            if (settings.guideScreen || hasGuide) OptionItem("option_guide", t("TV guide"), null) { vm.close(); showGuide() } else null,
+            // Discussion #15 (MagedShahen-0o0): with the guide turned off, Movies & Series was hard to reach on a TV.
+            if (libraryCount > 0 && !kidsOn) OptionItem("option_library", t("Movies & Series"), null) { vm.close(); nav.push(Screen.Library) } else null,
+            // Reddit (polfrey1, Realistic-Balance310): recordings were only in the guide's side menu, and people didn't find them.
+            if (hasRecordings.isNotEmpty() && !kidsOn) OptionItem("option_recordings", t("Recordings"), null) { vm.close(); nav.push(Screen.Recordings) } else null,
             // Phones: a tap opens this menu straight away (GitHub #48), so leaving fullscreen is one of its first cards.
             if (phoneFullscreen) OptionItem("option_exit_fullscreen", t("Exit fullscreen"), null) { vm.close(); leaveFullscreen() } else null,
             // TVs: the same way out, also for touch screens in the TV layout that have no Back key (discussion #43).
             // On every layout: a car box with a small screen counts as a phone and has no Back key (discussion #43).
             OptionItem("option_exit", t("Exit Tiviate"), null) { (context as? Activity)?.finish() },
             // The channel's archive in one step (GitHub #16): the guide's "This channel" list, on what aired last.
-            ch?.takeIf { settings.guideScreen && !phoneFullscreen && app.tiviate.core.catchup.Catchup.supported(app.tiviate.core.catchup.Catchup.effectiveType(it.catchupType, it.catchupSource, settings.catchupGuess), it.catchupSource) }?.let { c ->
-                OptionItem("option_archive", t("Archive"), null) { vm.close(); app.tiviate.ui.guide.GuideLaunch.archiveOf = c.stableKey; app.tiviate.ui.guide.GuideLaunch.fromVideo = true; nav.push(Screen.Guide) }
+            // Phones (GitHub #105, Denio-7: the card never showed though it was on): upright, the channel's own programme list.
+            ch?.takeIf { settings.guideScreen && app.tiviate.core.catchup.Catchup.supported(app.tiviate.core.catchup.Catchup.effectiveType(it.catchupType, it.catchupSource, settings.catchupGuess), it.catchupSource) }?.let { c ->
+                OptionItem("option_archive", t("Archive"), null) {
+                    vm.close()
+                    if (phoneFullscreen) { app.tiviate.ui.phone.PhoneHomeView.showProgrammes(c); leaveFullscreen() }
+                    else { app.tiviate.ui.guide.GuideLaunch.archiveOf = c.stableKey; app.tiviate.ui.guide.GuideLaunch.fromVideo = true; nav.push(Screen.Guide) }
+                }
             },
             OptionItem("option_playpause", if (playback.isPaused) t("Play") else t("Pause"), if (playback.isPaused) t("Paused") else if (catchup != null) t("Catch-up") else t("Live")) {
                 vm.lastOptionTag = "option_playpause"
                 vm.togglePause()
             },
-            if (playback.isPaused || catchup != null) OptionItem("option_live", t("Back to live"), null) {
+            // Also after rewinding live TV and playing on (Sofiane: back to live from the timeline).
+            if (playback.isPaused || catchup != null || behindLive(engine.seekInfo(), archive = false)) OptionItem("option_live", t("Back to live"), null) {
                 vm.lastOptionTag = "option_playpause"
                 // From an archived programme: the channel live again; after a pause: the live edge.
                 if (catchup != null) ch?.let { graph.player.tune(it, playlist?.userAgent) } else engine.goLive()
             } else null,
+            // GitHub #87: a stream that froze starts again from here, without zapping away and back.
+            if (ch != null) OptionItem("option_reload", t("Reload"), null) { vm.lastOptionTag = "option_reload"; vm.close(); graph.player.retry() } else null,
             OptionItem("option_audio", t("Audio"), playback.audioLabel ?: t("Default")) { pick("option_audio", PickerKind.AUDIO) },
+            if (catchup != null) OptionItem("option_speed", t("Speed"), app.tiviate.ui.library.speedLabel(engine.speed)) { pick("option_speed", PickerKind.SPEED) } else null,
             graph.player.previous.value?.let { prev ->
-                OptionItem("option_previous", t("Previous channel"), prev.name) { vm.lastOptionTag = "option_previous"; vm.close(); vm.previousChannel() }
+                OptionItem("option_previous", t("Last channel"), prev.name) { vm.lastOptionTag = "option_previous"; vm.close(); vm.previousChannel() }
             },
             *earlier.mapIndexed { i, c ->
                 OptionItem("option_recent_${i + 1}", t("Recent"), c.name) { vm.lastOptionTag = "option_recent_${i + 1}"; vm.close(); vm.playEarlier(c) }
@@ -221,17 +263,18 @@ fun PlayerScreen() {
                 vm.close()
                 if ((context as? app.tiviate.MainActivity)?.enterPip() != true) vm.showToast(t("This TV doesn't support picture-in-picture"))
             },
-            if (catchup == null && settings.repeatsAsSources) OptionItem("option_sources", t("Sources"), vm.sourceCount.value.takeIf { it > 1 }?.let { tf("Link %d / %d", vm.currentLine(), it) } ?: tf("Link %d", vm.currentLine())) {
-                pick("option_sources", PickerKind.SOURCES)
-            } else null,
             OptionItem("option_display", t("Display"), settings.displayModeFor(ch?.let { "${it.playlistId}:${it.stableKey}" }).label) { pick("option_display", PickerKind.DISPLAY) },
             OptionItem("option_zoom", t("Zoom"), "${settings.zoomPercent}%") { pick("option_zoom", PickerKind.ZOOM) },
             OptionItem(
                 "option_quality", t("Quality"),
                 if (playback.videoHeight > 0) "${playback.videoWidth} × ${playback.videoHeight}" else t("Automatic"),
             ) { pick("option_quality", PickerKind.QUALITY) },
+            if (catchup == null && settings.repeatsAsSources) OptionItem("option_sources", t("Sources"), sourceCount.takeIf { it > 1 }?.let { tf("Link %d / %d", vm.currentLine(), it) } ?: tf("Link %d", vm.currentLine())) {
+                pick("option_sources", PickerKind.SOURCES)
+            } else null,
             OptionItem("option_stats", t("Stats"), if (showStats) t("On") else t("Off")) { vm.lastOptionTag = "option_stats"; vm.toggleStats() },
             OptionItem("option_sleep", t("Sleep timer"), sleepMinutes?.let { tf("%d min left", it) } ?: t("Off")) { pick("option_sleep", PickerKind.SLEEP) },
+            OptionItem("option_screen_off", t("Screen off"), null) { vm.close(); screenOff = true },
             OptionItem("option_multiview", t("Multi-view"), null) { vm.lastOptionTag = "option_multiview"; vm.close(); nav.push(Screen.MultiView) },
             ch?.takeIf { settings.recordingAllowed }?.let { c ->
                 OptionItem("option_record", if (recordingNow != null) t("Stop recording") else t("Record"), if (recordingNow != null) "REC" else null) {
@@ -264,6 +307,8 @@ fun PlayerScreen() {
             ch?.let { OptionItem("option_channel", t("Channel options"), null) { vm.lastOptionTag = "option_channel"; vm.close(); sheet = SheetTarget(it.playlistId, it, category, vm.nowNext[it.epgRef]?.now?.title) } },
             OptionItem("option_search", t("Search"), null) { vm.close(); nav.push(Screen.Search) },
             OptionItem("option_settings", t("Settings"), null) { vm.close(); nav.push(Screen.Settings) },
+            // Ask Tiviate as an option card, so a remote button can open it too (Settings → Remote control → Remote buttons).
+            if (!kidsOn) OptionItem("option_assistant", t("Ask Tiviate"), null) { vm.close(); nav.push(Screen.Assistant) } else null,
         )
     }
 
@@ -290,6 +335,16 @@ fun PlayerScreen() {
         }
     }
 
+    var archiveSkipAt by remember { mutableLongStateOf(0L) }
+    // A held Left/Right in the archive: a few steps a second whatever the remote's repeat rate, growing while held (GitHub #81).
+    fun archiveSkip(native: AndroidKeyEvent, back: Boolean) {
+        if (native.repeatCount > 0 && native.eventTime - archiveSkipAt < 250) return
+        archiveSkipAt = native.eventTime
+        val step = archiveStepSec(native.eventTime - native.downTime, settings.archiveSkipSec) * 1_000L
+        engine.seekBy(if (back) -step else step)
+        vm.showBanner()
+    }
+
     fun defaultKey(native: AndroidKeyEvent): Boolean {
         val down = native.action == AndroidKeyEvent.ACTION_DOWN
         // The error card's buttons sit in a row: Left/Right move between them (Up/Down still zap).
@@ -298,7 +353,13 @@ fun PlayerScreen() {
             AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
                 when (okPress.onKey(native)) {
                     // "OK opens the channel list" (Settings): the list on the playing channel, as TiviMate has it.
-                    KeyAction.Short -> if (!vm.commitPeek()) { if (settings.okOpensChannelList) openPanel(categories = false) else vm.open(Overlay.Options) }
+                    KeyAction.Short -> if (!vm.commitPeek()) {
+                        when {
+                            settings.okOpensChannelList -> openPanel(categories = false)
+                            settings.okShowsInfo -> vm.showInfo() // hides by itself (a viewer's email)
+                            else -> vm.open(Overlay.Options)
+                        }
+                    }
                     KeyAction.Long -> vm.open(Overlay.Options)
                     KeyAction.None -> Unit
                 }
@@ -328,9 +389,9 @@ fun PlayerScreen() {
                     settings.leftRightZap -> if (down && native.repeatCount % 3 == 0) vm.zap(forward = false)
                     !down -> Unit
                     // In the archive Left/Right skip back and ahead (GitHub #53); the channel list and guide are in the options.
-                    catchup != null && engine.seekInfo() != null -> { engine.seekBy(-settings.archiveSkipSec * 1_000L); vm.showBanner() }
+                    catchup != null && engine.seekInfo() != null -> archiveSkip(native, back = true)
                     overlay == Overlay.Banner && vm.canPeek -> vm.peek(forward = false)
-                    // The channel list first; Left again opens the categories.
+                    // cn: Left opens this channel's own programmes (Timeshift).
                     else -> vm.open(Overlay.Timeshift)
                 }
                 return true
@@ -342,7 +403,7 @@ fun PlayerScreen() {
                 when {
                     right && settings.leftRightZap -> if (down && native.repeatCount % 3 == 0) vm.zap(forward = true)
                     !down -> Unit
-                    right && catchup != null && engine.seekInfo() != null -> { engine.seekBy(settings.archiveSkipSec * 1_000L); vm.showBanner() }
+                    right && catchup != null && engine.seekInfo() != null -> archiveSkip(native, back = false)
                     right && overlay == Overlay.Banner && vm.canPeek -> vm.peek(forward = true)
                     else -> openGuide()
                 }
@@ -460,7 +521,15 @@ fun PlayerScreen() {
             .backgroundWithHole(Color.Black, { videoRect })
             .testTag("player_screen")
             .focusRequester(rootFocus)
-            .onPreviewKeyEvent { lastInputAt = SystemClock.uptimeMillis(); false }
+            .onPreviewKeyEvent {
+                lastInputAt = SystemClock.uptimeMillis()
+                val native = it.nativeKeyEvent
+                when {
+                    screenOff -> { if (native.action == AndroidKeyEvent.ACTION_DOWN) { screenOff = false; wakeKey = native.keyCode }; true }
+                    wakeKey == native.keyCode -> { if (native.action == AndroidKeyEvent.ACTION_UP) wakeKey = null; true }
+                    else -> false
+                }
+            }
             .focusable()
             .onKeyEvent { if (inFullscreen) handleKey(it.nativeKeyEvent) else false }
             // Phones/tablets: tap shows touch controls, vertical swipe zaps. TVs never send these.
@@ -477,72 +546,27 @@ fun PlayerScreen() {
                 // A tap opens the options with the programme on now (GitHub #48); another tap on the video closes them.
                 detectTapGestures(onTap = { if (overlay == Overlay.None || overlay == Overlay.Banner) vm.open(Overlay.Options) else vm.close() })
             }
-            .pointerInput(Unit) {
-                var total = 0f
-                // Side gestures (phones/tablets, off by default): like mainstream video apps, the outer
-                // quarters of the screen change brightness (left) / volume (right) on a vertical swipe;
-                // the middle of the screen keeps zapping.
-                val activity = context as? Activity
-                val audio = activity?.getSystemService(android.media.AudioManager::class.java)
-                val metrics = context.resources.displayMetrics
-                var zone = 0 // 0 = zap, -1 = brightness, 1 = volume
-                var startBrightness = 0f
-                var startVolume = 0
-                var lastVolume = -1
-                detectVerticalDragGestures(
-                    onDragStart = { pos ->
-                        total = 0f
-                        zone = when {
-                            settings.touchSideGestures && pos.x < metrics.widthPixels / 4f -> -1
-                            settings.touchSideGestures && pos.x > metrics.widthPixels * 3f / 4f -> 1
-                            else -> 0
-                        }
-                        if (zone == -1 && activity != null) {
-                            startBrightness = activity.window.attributes.screenBrightness.takeIf { it >= 0f } ?: 0.5f
-                        }
-                        if (zone == 1 && audio != null) {
-                            startVolume = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
-                            lastVolume = startVolume
-                        }
-                    },
-                    onDragEnd = {
-                        if (zone == 0 && abs(total) > 120f) {
-                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.GestureThresholdActivate)
-                            vm.zap(forward = total < 0)
-                        }
-                    },
-                ) { _, dy ->
-                    when (zone) {
-                        -1 -> if (activity != null) {
-                            val v = (startBrightness - dy / metrics.heightPixels * 0.6f).coerceIn(0.02f, 1f)
-                            activity.window.attributes = activity.window.attributes.apply { screenBrightness = v }
-                        }
-                        1 -> if (audio != null) {
-                            val max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
-                            val v = (startVolume - dy / metrics.heightPixels * max).toInt().coerceIn(0, max)
-                            if (v != lastVolume) {
-                                lastVolume = v
-                                audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, v, android.media.AudioManager.FLAG_SHOW_UI)
-                            }
-                        }
-                        else -> total += dy
-                    }
-                }
+            .sideSwipes(settings.touchSideGestures, onLevel = { sideLevel = it }) { forward ->
+                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.GestureThresholdActivate)
+                vm.zap(forward = forward)
             },
     ) {
         val channelKey = current?.let { "${it.playlistId}:${it.stableKey}" }
         // Channel list in preview mode: the video moves into a window at the top right.
         val preview = settings.listPreview && overlay is Overlay.Panel
         val videoModifier = if (preview) {
-            Modifier.align(Alignment.TopEnd).padding(Tokens.SafeMargin).fillMaxWidth(0.42f).aspectRatio(16f / 9f)
+            Modifier.align(Alignment.TopEnd).padding(Tokens.SafeMargin)
+                .width(PreviewLayout.videoWidth(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp)).aspectRatio(16f / 9f)
         } else {
             Modifier.fillMaxSize()
         }
         VideoSlot(settings.displayModeFor(channelKey), settings.zoomPercent, videoModifier, blackOnSwitch = settings.blackOnSwitch, onBounds = { videoRect = it })
         if (showStats) StatsOverlay(engine)
+        sideLevel?.let { (zone, level) -> SideLevelIndicator(zone, level, Modifier.align(if (zone < 0) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 48.dp)) }
 
-        // Switching: the last picture stays up (keepContent), so the spinner waits a moment instead of covering it.
-        val holdingLastFrame = playback.retrying == 0 && playback.notice == null && ChannelSwitch.holdingRecent()
+        // Switching: the previous channel's picture is still on screen (TextureView), so the spinner waits.
+        val holdingLastFrame = settings.videoTextureView && !settings.blackOnSwitch &&
+            playback.retrying == 0 && playback.notice == null && ChannelSwitch.holdingRecent()
         if (playback.isBuffering && !playback.isPaused && playback.error == null && !holdingLastFrame) BufferingIndicator(playback.retrying, playback.notice)
         if (playback.isPaused) PausedBadge()
         if (recordingNow != null && inFullscreen) {
@@ -553,7 +577,7 @@ fun PlayerScreen() {
         }
         // Watching a catch-up: with no overlay up, a catch-up looks exactly like live. A badge in the
         // corner opposite the REC one says which one it is.
-        if (catchup != null && inFullscreen) {
+        if (catchup != null && inFullscreen && settings.catchupBadge) { // GitHub #105 (Denio-7): it can be turned off
             androidx.tv.material3.Text(
                 // On a dark backing: grey text alone vanished on bright pictures (checked on screen).
                 t("Catch-up"), modifier = Modifier.align(Alignment.TopEnd).padding(28.dp)
@@ -570,11 +594,10 @@ fun PlayerScreen() {
         }
         when (val o = overlay) {
             Overlay.None -> Unit
-            // Left: this channel's own programmes, ready to be watched again.
             Overlay.Timeshift -> {
                 val ch = current
                 val tsNow = app.tiviate.ui.components.rememberNow()
-                val tsProgrammes = app.tiviate.ui.guide.rememberChannelProgrammes(ch, 1, tsNow)
+                val tsProgrammes = rememberChannelProgrammes(ch, 1, tsNow)
                 // The panel appears once its programmes are in (like the channel list: no empty
                 // frame flashing first). A channel without guide data would wait forever, so a
                 // short beat reveals it with its empty state anyway.
@@ -587,7 +610,7 @@ fun PlayerScreen() {
                 // start the list's first (oldest) programme by accident.
                 var tsIndex by remember(ch?.stableKey) { mutableIntStateOf(Int.MIN_VALUE) }
                 LaunchedEffect(tsProgrammes, ch?.stableKey) {
-                    if (tsIndex == Int.MIN_VALUE || tsIndex !in tsProgrammes.indices) tsIndex = app.tiviate.ui.guide.onAirIndex(tsProgrammes, tsNow)
+                    if (tsIndex == Int.MIN_VALUE || tsIndex !in tsProgrammes.indices) tsIndex = onAirIndex(tsProgrammes, tsNow)
                 }
                 if (tsShown) TimeshiftPanel(
                     channel = ch,
@@ -621,7 +644,7 @@ fun PlayerScreen() {
                         }
                             ?: if (settings.showPlaylistAndGroup) listOfNotNull(playlist?.name, it.groupName).joinToString("  ·  ") else null,
                         above = { SeekBar(engine, interactive = false, span = catchup?.let { it.startMs to it.stopMs }) },
-                        inCatchup = catchup != null,
+                        catchup = catchup,
                         number = bannerPlace,
                     )
                 }
@@ -633,15 +656,17 @@ fun PlayerScreen() {
                     category = category,
                     current = current,
                     categoriesFocused = o.categoriesFocused,
-                    railEntries = remember(groups, playlists, playlist?.id, customGroups, settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, hasGuide, settings.sportsScores, settings.showSports, settings.favoritesOnly, settings.showCatchupGroup) {
+                    railEntries = remember(groups, playlists, playlist?.id, customGroups, settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, hasGuide, settings.sportsScores, settings.showSports, settings.favoritesOnly, showCatchup, settings.playlistSections, settings.allPlaylistsChannels) {
                         railEntries(
                             groups, playlists, playlist?.id, customGroups,
-                            settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, sports = settings.showSports && (hasGuide || settings.sportsScores), favoritesOnly = settings.favoritesOnly, showCatchup = settings.showCatchupGroup,
-                        )
+                            settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, sports = settings.showSports && (hasGuide || settings.sportsScores), favoritesOnly = settings.favoritesOnly, showCatchup = showCatchup,
+                            allPlaylistsChannels = settings.allPlaylistsChannels,
+                        ).let { if (settings.playlistSections) railTree(it, playlists, playlist?.id) else it }
                     },
                     onRowMenu = { ch -> sheet = SheetTarget(ch.playlistId, ch, category) },
                     onGroupMenu = { c -> playlist?.id?.let { sheet = SheetTarget(it, null, c) } },
                     refocus = listRefocus,
+                    wrap = settings.wrapLists,
                     favorites = favorites,
                     nowNext = vm.nowNext,
                     showNumbers = settings.showChannelNumbers,
@@ -653,7 +678,7 @@ fun PlayerScreen() {
                     onTune = { ch ->
                         when {
                             ch.stableKey == current?.stableKey -> vm.close()
-                            settings.alwaysExternalPlayer -> { if (!ExternalPlayer.open(context, ch.streamUrl, ch.name)) vm.showToast(t("No other video player is installed")) }
+                            settings.alwaysExternalPlayer -> { if (!ExternalPlayer.open(context, ch.streamUrl, ch.name, useRemembered = true)) vm.showToast(t("No other video player is installed")) }
                             else -> { vm.tune(ch); if (!settings.stayOnList) vm.close() }
                         }
                     },
@@ -665,6 +690,7 @@ fun PlayerScreen() {
                             RailEntry.Sports -> { vm.close(); nav.push(Screen.Sports) }
                             RailEntry.Settings -> { vm.close(); nav.push(Screen.Settings) }
                             is RailEntry.SwitchPlaylist -> { vm.close(); vm.switchPlaylist(entry.playlist.id) }
+                            is RailEntry.Header -> Unit // the list opens and closes its section itself
                             is RailEntry.Pick -> {
                                 browsing = null
                                 vm.selectCategory(entry.category)
@@ -695,6 +721,34 @@ fun PlayerScreen() {
                         }
                     },
                     onBrowse = { browsing = it },
+                    // Reports #154 #155: Left on a channel with an archive opens what it aired, as in TiviMate.
+                    hasArchive = { c -> settings.leftToArchive && settings.guideScreen && app.tiviate.core.catchup.Catchup.supported(app.tiviate.core.catchup.Catchup.effectiveType(c.catchupType, c.catchupSource, settings.catchupGuess), c.catchupSource) },
+                    onArchive = { c -> vm.close(); app.tiviate.ui.guide.GuideLaunch.archiveOf = c.stableKey; app.tiviate.ui.guide.GuideLaunch.fromVideo = true; nav.push(Screen.Guide) },
+                    // Every box with this list, not just those that say they're a TV (#84: an Amlogic box counted as a tablet).
+                    programmes = settings.programmesBesideList && app.tiviate.ui.LocalFormFactor.current != app.tiviate.ui.FormFactor.PHONE,
+                    details = settings.detailsBesideList,
+                    descriptionUnderVideo = settings.listPreview,
+                    playable = { c, p ->
+                        app.tiviate.core.catchup.Catchup.available(
+                            app.tiviate.core.catchup.Catchup.effectiveType(c.catchupType, c.catchupSource, settings.catchupGuess), c.catchupSource, c.catchupDays,
+                            p.startMs, p.stopMs, System.currentTimeMillis(),
+                        )
+                    },
+                    // OK on a programme: an aired one plays from the archive, the one on now plays, a later one gets a reminder.
+                    onProgramme = { c, p ->
+                        val at = System.currentTimeMillis()
+                        when {
+                            p.stopMs <= at -> graph.appScope.launch {
+                                val pl = graph.playlists.get(c.playlistId)
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { if (graph.player.playCatchup(c, pl, p.title, p.startMs, p.stopMs)) vm.close() }
+                            }
+                            p.startMs <= at -> { vm.tune(c); vm.close() }
+                            else -> graph.appScope.launch {
+                                val set = app.tiviate.data.Reminders.toggle(context, graph.settings, c, p.title, p.startMs)
+                                vm.showToast(if (set) tf("Reminder set for %s", app.tiviate.ui.guide.dayLabel(p.startMs, at) + " " + android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(p.startMs))) else t("Reminder cancelled"))
+                            }
+                        }
+                    },
                 )
             }
             Overlay.Options -> {
@@ -706,12 +760,22 @@ fun PlayerScreen() {
                     playback = playback,
                     showNumber = settings.showChannelNumbers,
                     requestInfo = { ref -> vm.loadNowNext(listOf(ref)) },
+                    focusTag = vm.lastOptionTag,
+                    savedScroll = vm.optionsScroll,
+                    onLeave = { vm.optionsScroll = it },
                     onUse = { vm.lastOptionTag = it },
-                    top = { SeekBar(engine, onUse = { lastInputAt = SystemClock.uptimeMillis() }, span = catchup?.let { it.startMs to it.stopMs }) },
-                    inCatchup = catchup != null,
+                    top = {
+                        SeekBar(
+                            engine, onUse = { lastInputAt = SystemClock.uptimeMillis() }, span = catchup?.let { it.startMs to it.stopMs },
+                            onLive = { vm.close(); ch?.let { graph.player.tune(it, playlist?.userAgent) } },
+                        )
+                    },
+                    catchup = catchup,
                     number = bannerPlace.takeIf { ch?.id == bannerChannel?.id },
                     options = optionItems(subtitle).filter { (if (it.tag.startsWith("option_recent_")) "option_previous" else it.tag) !in settings.hiddenOptionCards }
                         .sortedBy { optionOrder(settings.optionCards, it.tag) },
+                    wrap = settings.wrapLists,
+                    source = if (settings.showPlaylistAndGroup) listOfNotNull(playlist?.name, ch?.groupName).joinToString("  ·  ").ifEmpty { null } else null,
                 )
             }
             is Overlay.Picker -> {
@@ -815,11 +879,11 @@ fun PlayerScreen() {
                     PickerKind.SOURCES -> {
                         val ch = current
                         val sources = produceState<List<PlaylistChannel>?>(null, o, playback.channelKey) {
-                            value = ch?.let { vm.sources(it) } ?: emptyList()
+                            value = ch?.let { vm.sources(it) }
                         }
-                        val list = sources.value
                         // The source query is async: render nothing until it lands. Closing on null ran
                         // during composition — before the query could even start — so the picker never showed.
+                        val list = sources.value
                         LaunchedEffect(list) { if (list != null && list.isEmpty()) done() }
                         if (list != null && list.isNotEmpty()) {
                             val hidden = settings.hiddenSources
@@ -831,8 +895,10 @@ fun PlayerScreen() {
                                     val isOwn = i == 0
                                     val off = !isOwn && k in hidden
                                     val on = playing == src.channel.stableKey || playing == k
+                                    val height = vm.seenHeights[src.channel.stableKey] ?: vm.seenHeights[k]
+                                    val label = listOfNotNull(src.channel.name.ifBlank { tf("Link %d", i + 1) }, height?.let(::resolutionLabel)).joinToString("  ·  ")
                                     SourceRow(
-                                        tf("Link %d", i + 1) + if (off) " · ${t("Disabled")}" else "",
+                                        label + if (off) " · ${t("Disabled")}" else "",
                                         on,
                                         {
                                             if (off) save { s -> s.copy(hiddenSources = s.hiddenSources - k) }
@@ -846,7 +912,7 @@ fun PlayerScreen() {
                                                     vm.showToast(t("Source re-enabled"))
                                                 } else {
                                                     save { s -> s.copy(hiddenSources = s.hiddenSources + k) }
-                                                    if (on) vm.playSource(list[0]) // the line that played is gone: back to the channel's own link
+                                                    if (on) vm.playSource(list[0])
                                                     vm.showToast(t("Source disabled"))
                                                 }
                                             }
@@ -857,6 +923,11 @@ fun PlayerScreen() {
                             )
                         }
                     }
+                    PickerKind.SPEED -> ChoiceDialog(
+                        title = t("Speed"),
+                        choices = app.tiviate.ui.library.SPEEDS.map { v -> Choice(app.tiviate.ui.library.speedLabel(v), v == engine.speed) { engine.setSpeed(v); done() } },
+                        tag = "speed_dialog", onDismiss = { done() },
+                    )
                     PickerKind.SLEEP -> ChoiceDialog(
                         title = t("Sleep timer"),
                         choices = listOf(Choice(t("Off"), sleepMinutes == null) { graph.player.setSleepTimer(null); done() }) +
@@ -895,6 +966,41 @@ fun PlayerScreen() {
         }
         if (numberText.isNotEmpty()) NumberBadge(numberText)
         toast?.let { Toast(it) }
+        if (screenOff) {
+            var hint by remember { mutableStateOf(true) }
+            LaunchedEffect(Unit) { kotlinx.coroutines.delay(3_000); hint = false }
+            Box(
+                Modifier.fillMaxSize().background(Color.Black).testTag("screen_off")
+                    .pointerInput(Unit) { detectTapGestures { screenOff = false } },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (hint) androidx.tv.material3.Text(
+                    t("Screen off. Press any button to bring the picture back."),
+                    style = androidx.compose.ui.text.TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize),
+                )
+            }
+        }
+    }
+}
+
+/** The brightness (zone -1) or volume (zone 1) level while swiping at the side of the video: an icon, a bar and the percent. */
+@Composable
+internal fun SideLevelIndicator(zone: Int, level: Float, modifier: Modifier) {
+    val icon = when {
+        zone < 0 -> androidx.compose.material.icons.Icons.Rounded.LightMode
+        level <= 0f -> androidx.compose.material.icons.Icons.AutoMirrored.Rounded.VolumeOff
+        else -> androidx.compose.material.icons.Icons.AutoMirrored.Rounded.VolumeUp
+    }
+    androidx.compose.foundation.layout.Column(
+        modifier.background(Tokens.Scrim, Tokens.Shape).padding(horizontal = 14.dp, vertical = 16.dp).testTag("side_level"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+    ) {
+        androidx.tv.material3.Icon(icon, contentDescription = null, tint = Tokens.Text, modifier = Modifier.size(26.dp))
+        Box(Modifier.width(6.dp).height(140.dp).background(Tokens.Raised, Tokens.PillShape), contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.fillMaxWidth().fillMaxHeight(level.coerceIn(0f, 1f)).background(Tokens.Cyan, Tokens.PillShape))
+        }
+        androidx.tv.material3.Text("${(level * 100).roundToInt()}%", style = androidx.compose.ui.text.TextStyle(color = Tokens.Text, fontSize = Tokens.CaptionSize))
     }
 }
 
@@ -908,7 +1014,12 @@ private fun MatchRefreshRate(enabled: Boolean, frameRate: Float?) {
         val display = activity.windowManager.defaultDisplay
         val modes = display.supportedModes.map { DisplayModeInfo(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate) }
         val cur = display.mode.let { DisplayModeInfo(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate) }
-        val target = DisplayModeMatcher.pick(modes, cur, frameRate) ?: return@LaunchedEffect
+        val target = DisplayModeMatcher.pick(modes, cur, frameRate)
+        // Discussion #121 (puxxi2003: "never switches between 50 and 60 Hz"): what was found, for the report.
+        fun hz(f: Float) = String.format(java.util.Locale.ROOT, "%.2f", f)
+        val rates = modes.filter { it.width == cur.width && it.height == cur.height }.map { hz(it.refreshRate) }.distinct().joinToString(", ")
+        app.tiviate.data.EventLog.note("Player", "Refresh rate: video ${hz(frameRate)} fps, screen ${hz(cur.refreshRate)} Hz at ${cur.width}×${cur.height} (modes: $rates Hz) → ${target?.let { hz(it.refreshRate) + " Hz" } ?: "no match"}")
+        target ?: return@LaunchedEffect
         if (target.id != cur.id) {
             val attrs = activity.window.attributes
             attrs.preferredDisplayModeId = target.id
@@ -946,4 +1057,63 @@ internal fun optionOrder(order: List<String>, tag: String): Double {
     val after = if (recent != null) "option_previous" else mapOf("option_live" to "option_playpause", "option_exit_fullscreen" to "option_guide")[tag]
     val i = order.indexOf(after ?: tag)
     return if (i < 0) Double.MAX_VALUE else i + if (after != null) 0.5 + (recent ?: 0) / 10.0 else 0.0
+}
+
+/**
+ * Vertical swipes on phones and tablets: with [sides] on (Settings → Playback, like mainstream video apps) the outer
+ * quarters change brightness (left) / volume (right); the rest of the screen calls [onMiddle] (zapping) after a clear
+ * swipe. Each move adds to where the swipe got to (smooth; reports #137 #139 #143) and [onLevel] shows Tiviate's own
+ * indicator instead of Android's volume panel. Films and episodes have the same (sofiane, 11 Dec).
+ */
+@Composable
+internal fun Modifier.sideSwipes(sides: Boolean, onLevel: (Pair<Int, Float>) -> Unit, onMiddle: ((forward: Boolean) -> Unit)? = null): Modifier {
+    val context = LocalContext.current
+    val level by rememberUpdatedState(onLevel)
+    val middle by rememberUpdatedState(onMiddle)
+    return pointerInput(sides) {
+        val activity = context as? Activity
+        val audio = activity?.getSystemService(android.media.AudioManager::class.java)
+        val metrics = context.resources.displayMetrics
+        var total = 0f
+        var zone = 0 // 0 = the middle, -1 = brightness, 1 = volume
+        var startBrightness = 0f
+        var volumeAt = 0f
+        var lastVolume = -1
+        detectVerticalDragGestures(
+            onDragStart = { pos ->
+                total = 0f
+                zone = when {
+                    sides && pos.x < metrics.widthPixels / 4f -> -1
+                    sides && pos.x > metrics.widthPixels * 3f / 4f -> 1
+                    else -> 0
+                }
+                if (zone == -1 && activity != null) startBrightness = activity.window.attributes.screenBrightness.takeIf { it >= 0f } ?: 0.5f
+                if (zone == 1 && audio != null) {
+                    lastVolume = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                    volumeAt = lastVolume.toFloat()
+                }
+            },
+            onDragEnd = { if (zone == 0 && abs(total) > 120f) middle?.invoke(total < 0) },
+        ) { _, dy ->
+            when (zone) {
+                -1 -> if (activity != null) {
+                    startBrightness = (startBrightness - dy / metrics.heightPixels * 1.2f).coerceIn(0.02f, 1f)
+                    activity.window.attributes = activity.window.attributes.apply { screenBrightness = startBrightness }
+                    level(-1 to startBrightness)
+                }
+                1 -> if (audio != null) {
+                    val max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                    volumeAt = (volumeAt - dy / metrics.heightPixels * max * 1.5f).coerceIn(0f, max.toFloat())
+                    val v = kotlin.math.round(volumeAt).toInt()
+                    if (v != lastVolume) {
+                        lastVolume = v
+                        // Report #160: Android 17 on a Samsung refused this with a SecurityException.
+                        runCatching { audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, v, 0) }
+                    }
+                    level(1 to volumeAt / max.coerceAtLeast(1))
+                }
+                else -> total += dy
+            }
+        }
+    }
 }

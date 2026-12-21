@@ -1,6 +1,7 @@
 package app.tiviate
 
 import android.view.KeyEvent
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasText
@@ -117,6 +118,26 @@ class FeatureSprintTest {
         rule.waitUntil(5_000) { runBlocking { graph.db.organise().hiddenGroupNames(id).toSet() } == setOf("News & Sports", "Entertainment") }
         rule.onNodeWithTag("groups_invert").activate()
         rule.waitUntil(5_000) { runBlocking { graph.db.organise().hiddenGroupNames(id) }.isEmpty() }
+    }
+
+    /** Reddit (dberthia): Manage groups has a filter, and "Hide all" then hides only the groups it shows. */
+    @Test
+    fun theGroupFilterNarrowsTheListAndHideAllHidesOnlyThose() {
+        val id = addM3u()
+        launch(id)
+        openSettings()
+        rule.onNodeWithTag("section_appearance").activate()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("setting_manage_groups") }
+        rule.onNodeWithTag("setting_manage_groups").activate()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("groups_filter") }
+        rule.onNodeWithTag("groups_filter").activate()
+        rule.onNodeWithTag("groups_filter_input").performTextInput("enter")
+        rule.waitUntil(5_000) { rule.textExists("Entertainment") && !rule.onAllNodesWithTagExists("group_row_1") }
+        rule.waitForIdle()
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("screencap -p /sdcard/tiviate-tv/group_filter.png").close()
+        Thread.sleep(800)
+        rule.onNodeWithTag("groups_hide_all").activate()
+        rule.waitUntil(5_000) { runBlocking { graph.db.organise().hiddenGroupNames(id).toSet() } == setOf("Entertainment") }
     }
 
     @Test
@@ -243,6 +264,17 @@ class FeatureSprintTest {
         rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("search_channel_0") }
     }
 
+    /** GitHub #124 (trmdi): a channel found says what's on now. */
+    @Test
+    fun searchShowsWhatIsOnNowOnTheChannelsFound() {
+        val id = addM3u()
+        launch(id) { it.copy(recentSearches = listOf("delta")) }
+        openSearch()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("recent_search_0") }
+        rule.onNodeWithTag("recent_search_0").activate()
+        rule.waitUntil(10_000) { rule.onAllNodesWithTagExists("search_channel_now") }
+    }
+
     @Test
     fun searchFindsFilmsAndSeries() {
         val id = runBlocking {
@@ -258,6 +290,11 @@ class FeatureSprintTest {
         rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("search_title_0") }
         rule.onNodeWithTag("search_title_0").activate()
         rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("library_details") }
+        // Reddit (n8th8n): Back from the film comes back to the results, not to an empty search.
+        Remote.back()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("search_title_0") }
+        // ...with the focus on the film opened, ready for the next one (Reddit, n8th8n), not in the search box.
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithTag("search_title_0").assertIsFocused() }.isSuccess }
     }
 
     /** A backup of this TV opened as a file manager would open it: the restore question comes up. */

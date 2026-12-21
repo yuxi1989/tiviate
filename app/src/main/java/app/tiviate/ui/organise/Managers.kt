@@ -1,5 +1,6 @@
 package app.tiviate.ui.organise
 
+import app.tiviate.ui.components.ListFocusRoom
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,6 +45,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
+import androidx.compose.material.icons.rounded.VerticalAlignBottom
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.tv.material3.Text
 import app.tiviate.data.Category
 import app.tiviate.data.ChannelSort
@@ -104,7 +107,7 @@ private fun ChannelVisibility(playlistId: Long, category: Category) {
             }, tag = "visibility_invert")
         },
     ) {
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = ListFocusRoom) {
             items(count = items.itemCount, key = items.itemKey { it.id }) { i ->
                 val ch = items[i]
                 FocusSurface(
@@ -133,7 +136,8 @@ private fun ReorderChannels(playlistId: Long, category: Category) {
     var removing by remember { mutableStateOf(false) }
     LaunchedEffect(playlistId, category, loads) {
         list.clear()
-        list.addAll(graph.channels.list(playlistId, category).map { it.stableKey to "${it.number}  ${it.name}" })
+        // Global favorites gather several playlists: the key names the playlist too (Juan Carlos).
+        list.addAll(graph.channels.list(playlistId, category).map { (if (category == Category.AllFavorites) "${it.playlistId}|${it.stableKey}" else it.stableKey) to "${it.number}  ${it.name}" })
     }
     ManagerFrame(
         if (category == Category.Favorites) t("Manage Favorites") else tf("Reorder channels · %s", categoryLabel(category)),
@@ -154,6 +158,10 @@ private fun ReorderChannels(playlistId: Long, category: Category) {
         } else {
             ReorderList(list, onDrop = { ordered ->
                 scope.launch {
+                    if (category == Category.AllFavorites) {
+                        graph.channels.reorderGlobalFavorites(ordered.map { (key, _) -> key.substringBefore('|').toLong() to key.substringAfter('|') })
+                        return@launch
+                    }
                     graph.channels.reorder(playlistId, category, ordered.map { it.first })
                     if (category == Category.All || category is Category.Group) graph.settings.update { it.copy(channelSort = ChannelSort.MANUAL) }
                 }
@@ -170,7 +178,7 @@ private fun FavoriteRemoval(playlistId: Long, rows: List<Pair<String, String>>) 
     val removed = remember { mutableStateListOf<String>() }
     val first = remember { FocusRequester() }
     LaunchedEffect(rows.isNotEmpty()) { if (rows.isNotEmpty()) focusSoon(first) }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = ListFocusRoom) {
         itemsIndexed(rows, key = { _, r -> r.first }) { i, (key, label) ->
             val gone = key in removed
             FocusSurface(
@@ -188,6 +196,27 @@ private fun FavoriteRemoval(playlistId: Long, rows: List<Pair<String, String>>) 
     }
 }
 
+/** Reddit (dberthia): the groups whose [name] has [query] in it, any case; all of them for an empty query. */
+internal fun <T> matching(items: List<T>, query: String, name: (T) -> String): List<T> =
+    query.trim().let { q -> if (q.isEmpty()) items else items.filter { name(it).contains(q, ignoreCase = true) } }
+
+/** The filter box above a group list; Hide all, Show all and Invert then act on the groups it lets through. */
+@Composable
+private fun GroupFilter(value: String, onChange: (String) -> Unit, tag: String) {
+    app.tiviate.ui.components.TvTextField(
+        t("Search"), value, onChange, Modifier.fillMaxWidth(), tag = tag,
+        keyboardType = androidx.compose.ui.text.input.KeyboardType.Text, clearable = true,
+    )
+}
+
+/** Reorder rows (name to label) of the shown groups: hidden ones stayed in the list (Reddit, Jack2102 and WillingObscurity). */
+internal fun groupReorderRows(groups: List<GroupRow>): List<Pair<String, String>> =
+    groups.filterNot { it.hidden }.map { it.name to (it.label ?: it.name) }
+
+/** The same for Movies or Series; films without a group are [other] (key ""). */
+internal fun libraryReorderRows(groups: List<app.tiviate.data.db.LibraryGroup>, other: String): List<Pair<String, String>> =
+    groups.filterNot { it.hidden }.map { it.name.orEmpty() to (it.name ?: other) }
+
 /** Provider groups: show or hide them, give them your own order. */
 @Composable
 fun ManageGroupsScreen(playlistId: Long) {
@@ -196,8 +225,10 @@ fun ManageGroupsScreen(playlistId: Long) {
     val groups by graph.channels.allGroups(playlistId).collectAsState(initial = emptyList<GroupRow>())
     var reorder by remember { mutableStateOf(false) }
     val list = remember { mutableStateListOf<Pair<String, String>>() }
-    LaunchedEffect(reorder) { if (reorder) { list.clear(); list.addAll(groups.map { it.name to (it.label ?: it.name) }) } }
+    LaunchedEffect(reorder) { if (reorder) { list.clear(); list.addAll(groupReorderRows(groups)) } }
     val first = remember { FocusRequester() }
+    var filter by remember { mutableStateOf("") }
+    val shown = remember(groups, filter) { matching(groups, filter) { it.label ?: it.name } }
     LaunchedEffect(groups.isNotEmpty(), reorder) { if (groups.isNotEmpty() && !reorder) focusSoon(first) }
     ManagerFrame(
         t("Manage groups"),
@@ -207,19 +238,19 @@ fun ManageGroupsScreen(playlistId: Long) {
             ActionButton(if (reorder) t("Show or hide groups") else t("Reorder groups"), { reorder = !reorder }, tag = "groups_mode")
             if (reorder) ActionButton(t("Reset order"), { scope.launch { graph.channels.resetGroupOrder(playlistId); reorder = false } }, tag = "groups_reset")
             if (!reorder) {
-                ActionButton(t("Hide all"), { scope.launch { graph.channels.setGroupsHidden(playlistId, groups.map { it.name }, true) } }, tag = "groups_hide_all")
+                ActionButton(t("Hide all"), { scope.launch { graph.channels.setGroupsHidden(playlistId, shown.map { it.name }, true) } }, tag = "groups_hide_all")
                 ActionButton(t("Show all"), {
                     scope.launch {
-                        graph.channels.setGroupsHidden(playlistId, groups.map { it.name }, false)
+                        graph.channels.setGroupsHidden(playlistId, shown.map { it.name }, false)
                         // Groups that weren't loaded ("Don't load hidden groups") come with a reload.
-                        if (groups.any { it.hidden && it.count == 0 }) graph.appScope.launch { graph.playlists.sync(playlistId).collect { } }
+                        if (shown.any { it.hidden && it.count == 0 }) graph.appScope.launch { graph.playlists.sync(playlistId).collect { } }
                     }
                 }, tag = "groups_show_all")
                 ActionButton(t("Invert"), {
                     scope.launch {
-                        val (hidden, shown) = groups.partition { it.hidden }
+                        val (hidden, visible) = shown.partition { it.hidden }
                         graph.channels.setGroupsHidden(playlistId, hidden.map { it.name }, false)
-                        graph.channels.setGroupsHidden(playlistId, shown.map { it.name }, true)
+                        graph.channels.setGroupsHidden(playlistId, visible.map { it.name }, true)
                         if (hidden.any { it.count == 0 }) graph.appScope.launch { graph.playlists.sync(playlistId).collect { } }
                     }
                 }, tag = "groups_invert")
@@ -229,8 +260,9 @@ fun ManageGroupsScreen(playlistId: Long) {
         if (reorder) {
             ReorderList(list, onDrop = { ordered -> scope.launch { graph.channels.reorderGroups(playlistId, ordered.map { it.first }) } })
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                itemsIndexed(groups, key = { _, g -> g.name }) { i, g ->
+            GroupFilter(filter, { filter = it }, "groups_filter")
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = ListFocusRoom) {
+                itemsIndexed(shown, key = { _, g -> g.name }) { i, g ->
                     FocusSurface(
                         onClick = {
                             scope.launch {
@@ -260,27 +292,73 @@ fun ManageLibraryGroupsScreen(playlistId: Long, series: Boolean) {
     val graph = LocalGraph.current
     val scope = rememberCoroutineScope()
     val groups by remember(playlistId, series) { graph.library.groups(playlistId, series) }.collectAsState(initial = emptyList())
+    // Reorder groups (Reddit, WillingObscurity): the same list as the TV groups'; films without a group are "Other" (key "").
+    var reorder by remember { mutableStateOf(false) }
+    // Lock groups (WillingObscurity again): their titles ask for the PIN, as a locked TV group's channels do.
+    var locking by remember { mutableStateOf(false) }
+    val settings by graph.settings.screenSettings.collectAsState(initial = graph.settings.latest)
+    var pinFor by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var note by remember { mutableStateOf<String?>(null) }
+    fun toggleLock(name: String?) {
+        val key = app.tiviate.data.Parental.libraryGroupKey(playlistId, series, name)
+        val locked = key in settings.lockedGroups
+        val change = { scope.launch { graph.settings.update { it.copy(lockedGroups = if (locked) it.lockedGroups - key else it.lockedGroups + key) } }; Unit }
+        when {
+            settings.pinHash == null -> note = t("Set a PIN first: Settings → Parental control")
+            locked && !graph.player.unlocked.value -> pinFor = change
+            else -> change()
+        }
+    }
+    pinFor?.let { then ->
+        app.tiviate.ui.components.PinDialog(t("Enter the PIN"), onPin = { pin ->
+            app.tiviate.data.Parental.matches(settings, pin).also { if (it) { graph.player.unlock(); pinFor = null; then() } }
+        }, onCancel = { pinFor = null })
+    }
+    val list = remember { mutableStateListOf<Pair<String, String>>() }
+    val other = t("Other")
+    LaunchedEffect(reorder) { if (reorder) { list.clear(); list.addAll(libraryReorderRows(groups, other)) } }
     val first = remember { FocusRequester() }
-    LaunchedEffect(groups.isNotEmpty()) { if (groups.isNotEmpty()) focusSoon(first) }
+    LaunchedEffect(groups.isNotEmpty(), reorder) { if (groups.isNotEmpty() && !reorder) focusSoon(first) }
     fun setHidden(names: List<String?>, hidden: Boolean) { scope.launch { graph.library.setGroupsHidden(playlistId, series, names, hidden) } }
+    var filter by remember { mutableStateOf("") }
+    val shown = remember(groups, filter, other) { matching(groups, filter) { it.name ?: other } }
     ManagerFrame(
-        t("Manage groups"), t("OK shows or hides a group."), "manage_library_groups",
+        t("Manage groups"),
+        when {
+            reorder -> t("OK picks a group; Up/Down move it; Left/Right send it to the top or bottom; OK again puts it down.")
+            locking -> note ?: t("OK locks or unlocks a group: its titles ask for the PIN.")
+            else -> t("OK shows or hides a group.")
+        },
+        "manage_library_groups",
         actions = {
-            ActionButton(t("Hide all"), { setHidden(groups.map { it.name }, true) }, tag = "library_groups_hide_all")
-            ActionButton(t("Show all"), { setHidden(groups.map { it.name }, false) }, tag = "library_groups_show_all")
+            ActionButton(if (reorder) t("Show or hide groups") else t("Reorder groups"), { reorder = !reorder; locking = false }, tag = "library_groups_mode")
+            if (!reorder) ActionButton(if (locking) t("Show or hide groups") else t("Lock groups"), { locking = !locking; note = null }, tag = "library_groups_lock_mode")
+            if (reorder) ActionButton(t("Reset order"), { scope.launch { graph.library.resetGroupOrder(playlistId, series); reorder = false } }, tag = "library_groups_reset")
+            if (!reorder && !locking) {
+                ActionButton(t("Hide all"), { setHidden(shown.map { it.name }, true) }, tag = "library_groups_hide_all")
+                ActionButton(t("Show all"), { setHidden(shown.map { it.name }, false) }, tag = "library_groups_show_all")
+            }
         },
     ) {
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            itemsIndexed(groups, key = { _, g -> g.name?.let { "g:$it" } ?: "other" }) { i, g ->
+        if (reorder) {
+            val names = groups.map { it.name }
+            ReorderList(list, onDrop = { ordered -> scope.launch { graph.library.reorderGroups(playlistId, series, ordered.map { (key, _) -> names.firstOrNull { it.orEmpty() == key } }) } })
+            return@ManagerFrame
+        }
+        GroupFilter(filter, { filter = it }, "library_groups_filter")
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = ListFocusRoom) {
+            itemsIndexed(shown, key = { _, g -> g.name?.let { "g:$it" } ?: "other" }) { i, g ->
+                val locked = app.tiviate.data.Parental.libraryGroupKey(playlistId, series, g.name) in settings.lockedGroups
                 FocusSurface(
-                    onClick = { setHidden(listOf(g.name), !g.hidden) },
+                    onClick = { if (locking) toggleLock(g.name) else setHidden(listOf(g.name), !g.hidden) },
                     modifier = (if (i == 0) Modifier.focusRequester(first) else Modifier).fillMaxWidth().testTag("library_group_row_$i"),
                     container = Color.Transparent,
                     scale = 1.01f,
                 ) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text((g.name ?: t("Other")) + "  ·  ${g.count}", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = if (g.hidden) Tokens.TextSecondary else Tokens.Text, fontSize = Tokens.BodySize))
-                        Text(if (g.hidden) t("Hidden") else t("Shown"), style = TextStyle(color = if (g.hidden) Tokens.TextSecondary else Tokens.Cyan, fontSize = Tokens.BodySize, fontWeight = FontWeight.SemiBold))
+                        if (locking) Text(if (locked) t("Locked") else t("Not locked"), modifier = Modifier.testTag("library_group_lock_$i"), style = TextStyle(color = if (locked) Tokens.Cyan else Tokens.TextSecondary, fontSize = Tokens.BodySize, fontWeight = FontWeight.SemiBold))
+                        else Text(if (g.hidden) t("Hidden") else t("Shown"), style = TextStyle(color = if (g.hidden) Tokens.TextSecondary else Tokens.Cyan, fontSize = Tokens.BodySize, fontWeight = FontWeight.SemiBold))
                     }
                 }
             }
@@ -307,7 +385,7 @@ fun ReorderList(items: SnapshotStateList<Pair<String, String>>, onDrop: (List<Pa
         items.add(to.coerceIn(0, items.size), item)
         scope.launch { listState.scrollToItem((to - 3).coerceAtLeast(0)) }
     }
-    LazyColumn(state = listState, modifier = Modifier.testTag(tag), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    LazyColumn(state = listState, modifier = Modifier.testTag(tag), verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = ListFocusRoom) {
         itemsIndexed(items, key = { _, it -> it.first }) { i, (key, label) ->
             val isPicked = picked == key
             FocusSurface(
@@ -334,14 +412,27 @@ fun ReorderList(items: SnapshotStateList<Pair<String, String>>, onDrop: (List<Pa
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(label, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize))
                     if (isPicked && touch) {
-                        listOf(Triple("▲", t("Move up"), -1), Triple("▼", t("Move down"), 1)).forEach { (arrow, description, step) ->
+                        // Reddit (opolanin26): to the top or the bottom in one tap, as Left/Right do on a TV.
+                        listOf(
+                            Triple("", t("Move to the top"), Int.MIN_VALUE), Triple("▲", t("Move up"), -1),
+                            Triple("▼", t("Move down"), 1), Triple("", t("Move to the bottom"), Int.MAX_VALUE),
+                        ).forEach { (arrow, description, step) ->
                             Box(
                                 Modifier.size(44.dp).clip(CircleShape)
-                                    .clickable { val at = items.indexOfFirst { it.first == key }; move(at, at + step) }
+                                    .clickable {
+                                        val at = items.indexOfFirst { it.first == key }
+                                        move(at, when (step) { Int.MIN_VALUE -> 0; Int.MAX_VALUE -> items.lastIndex; else -> at + step })
+                                    }
                                     .semantics { contentDescription = description }
-                                    .testTag(if (step < 0) "reorder_up" else "reorder_down"),
+                                    .testTag(when (step) { Int.MIN_VALUE -> "reorder_top"; Int.MAX_VALUE -> "reorder_bottom"; -1 -> "reorder_up"; else -> "reorder_down" }),
                                 contentAlignment = Alignment.Center,
-                            ) { Text(arrow, style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.HeadingSize)) }
+                            ) {
+                                when (step) {
+                                    Int.MIN_VALUE -> androidx.tv.material3.Icon(androidx.compose.material.icons.Icons.Rounded.VerticalAlignTop, contentDescription = null, tint = Tokens.Cyan)
+                                    Int.MAX_VALUE -> androidx.tv.material3.Icon(androidx.compose.material.icons.Icons.Rounded.VerticalAlignBottom, contentDescription = null, tint = Tokens.Cyan)
+                                    else -> Text(arrow, style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.HeadingSize))
+                                }
+                            }
                         }
                     } else if (isPicked) {
                         Text(t("Moving ↕"), style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.BodySize, fontWeight = FontWeight.SemiBold))
@@ -354,11 +445,12 @@ fun ReorderList(items: SnapshotStateList<Pair<String, String>>, onDrop: (List<Pa
 
 /** Names of the fullscreen option cards, for the "Option cards" setting. */
 val OPTION_CARD_TITLES = mapOf(
-    "option_channels" to "Channels", "option_guide" to "TV guide", "option_exit" to "Exit Tiviate", "option_archive" to "Archive", "option_playpause" to "Pause / Back to live", "option_previous" to "Previous channel",
-    "option_audio" to "Audio", "option_subtitles" to "Subtitles", "option_sources" to "Sources", "option_display" to "Display", "option_zoom" to "Zoom",
-    "option_quality" to "Quality", "option_audio_sync" to "Audio sync", "option_stats" to "Stats", "option_sleep" to "Sleep timer",
+    "option_channels" to "Channels", "option_guide" to "TV guide", "option_library" to "Movies & Series", "option_recordings" to "Recordings", "option_exit" to "Exit Tiviate", "option_archive" to "Archive", "option_playpause" to "Pause / Back to live", "option_previous" to "Last channel",
+    "option_audio" to "Audio", "option_speed" to "Speed", "option_subtitles" to "Subtitles", "option_sources" to "Sources", "option_display" to "Display", "option_zoom" to "Zoom",
+    "option_quality" to "Quality", "option_audio_sync" to "Audio sync", "option_stats" to "Stats", "option_sleep" to "Sleep timer", "option_screen_off" to "Screen off",
     "option_record" to "Record", "option_multiview" to "Multi-view", "option_favorite" to "Favorite", "option_channel" to "Channel options", "option_pip" to "Picture-in-picture",
-    "option_external" to "Other player", "option_search" to "Search", "option_settings" to "Settings",
+    "option_external" to "Other player", "option_search" to "Search", "option_settings" to "Settings", "option_reload" to "Reload",
+    "option_assistant" to "Ask Tiviate",
 )
 
 /** Which option cards show in the fullscreen options, and in what order. */
@@ -381,7 +473,7 @@ fun OptionCardsScreen() {
         if (reorder) {
             ReorderList(list, onDrop = { ordered -> scope.launch { graph.settings.update { it.copy(optionCards = ordered.map { p -> p.first }) } } })
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = ListFocusRoom) {
                 itemsIndexed(settings.optionCards, key = { _, t -> t }) { i, tag ->
                     val hidden = tag in settings.hiddenOptionCards
                     FocusSurface(
@@ -454,7 +546,7 @@ fun RemoteButtonsScreen() {
                 }, tag = "buttons_reset")
             },
         ) {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = ListFocusRoom) {
                 item(key = "advanced") {
                     app.tiviate.ui.components.ToggleRow(
                         t("Advanced: OK, the arrows and CH± too"), settings.remoteAdvanced,

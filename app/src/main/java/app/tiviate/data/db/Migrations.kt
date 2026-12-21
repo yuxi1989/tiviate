@@ -124,5 +124,27 @@ object Migrations {
         }
     }
 
-    val ALL = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+    /** v9 (0.8.9): an Xtream account's backup addresses, and the guide's "New" (first showing) mark. */
+    val MIGRATION_8_9 = object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `playlist` ADD COLUMN `xtreamBackupServers` TEXT")
+            db.execSQL("ALTER TABLE `programme` ADD COLUMN `isNew` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
+    /** v10 (0.9.1): Global favorites in the viewer's own order across playlists. */
+    val MIGRATION_9_10 = object : Migration(9, 10) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `favorite` ADD COLUMN `globalPosition` INTEGER")
+        }
+    }
+
+    /** v11 (0.9.5): a channel's request headers from the playlist (#EXTHTTP, link|Cookie=…). */
+    val MIGRATION_10_11 = object : Migration(10, 11) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `channel` ADD COLUMN `headers` TEXT")
+        }
+    }
+
+    val ALL = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
 }

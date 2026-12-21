@@ -6,7 +6,12 @@ import kotlinx.coroutines.flow.StateFlow
 /** A subtitle file (.srt or .vtt) to show with a film; [label] names it in the subtitles list. */
 data class ExternalSubtitle(val path: String, val language: String?, val label: String)
 
-data class TrackOption(val groupIndex: Int, val trackIndex: Int, val label: String, val selected: Boolean, val language: String? = null)
+/**
+ * One selectable track. [groupIndex]/[trackIndex] are a snapshot of the player's
+ * current tracks; [formatKey] identifies the format itself so a pick made after
+ * the track list changed still resolves to the same track (or none).
+ */
+data class TrackOption(val groupIndex: Int, val trackIndex: Int, val label: String, val selected: Boolean, val language: String? = null, val formatKey: String = "")
 
 /** What the Stats overlay shows; null/0 where the stream doesn't say. */
 data class PlaybackStats(
@@ -34,8 +39,6 @@ data class PlaybackState(
     val error: String? = null,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
-    /** The new channel's first picture is on screen: the frame kept from the previous one can go. */
-    val firstFrame: Boolean = false,
     val frameRate: Float? = null,
     val audioLabel: String? = null,
     val retrying: Int = 0,
@@ -44,7 +47,8 @@ data class PlaybackState(
 )
 
 /** Where playback is in a stream that can be moved through (films, or live with a rewind window). */
-data class SeekInfo(val positionMs: Long, val durationMs: Long, val live: Boolean)
+/** [rewound]: live TV the viewer paused or moved back in (a live stream also plays a little behind its end by itself). */
+data class SeekInfo(val positionMs: Long, val durationMs: Long, val live: Boolean, val rewound: Boolean = false)
 
 /**
  * The small surface the UI needs from a player. Media3 is the implementation today; another

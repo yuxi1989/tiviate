@@ -34,6 +34,21 @@ class TiviateActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // GitHub #115 (Huawei): Back at the first screen closed Tiviate while "Keep playing in the background" went on, and
+        // coming back built every screen again, which stopped and reloaded the stream. With the sound going on, Back now
+        // leaves Tiviate as Home does (Android 12 and later already do so). Added first, so every screen's own Back wins.
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val player = graph.player
+                if (app.tiviate.player.BackgroundPlayback.wanted(onTv, player.backgroundPlayback, player.engine.state.value.isPlaying, isInPictureInPictureMode)) {
+                    moveTaskToBack(true)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
         // TVs stay landscape; phones and tablets turn freely (upright = video and list, sideways = fullscreen).
         if (app.tiviate.ui.forcedFormFactor == app.tiviate.ui.FormFactor.TV || app.tiviate.ui.isTvDevice(this)) {
             requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -43,6 +58,9 @@ class TiviateActivity : ComponentActivity() {
             lifecycleScope.launch {
                 graph.settings.settings.map { it.followTilt }.distinctUntilChanged().collect { app.tiviate.ui.phone.Rotation.setFollowTilt(this@TiviateActivity, it) }
             }
+            // The theme's fullscreen flag (for TVs) hid the status bar on phones too (GitHub #73). AppRoot shows or hides it,
+            // following "Show the status bar when the phone is upright": the old flag lost to AppRoot after fullscreen video.
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)
             // Draw under see-through system bars (the screens keep clear of them); light icons on the dark app.
             enableEdgeToEdge(
                 statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -190,16 +208,30 @@ class TiviateActivity : ComponentActivity() {
     override fun onStart() {
         // A sleep timer that ended the sound in the background must not close Tiviate as it comes back.
         if (playingInBackground) graph.player.consumeSleepDue()
-        super.onStart()
+        // Before super.onStart(): the screens' start effects run in it and may tune the channel left playing (#86).
         graph.player.foreground = true
+        super.onStart()
+        // Settings → Sync: the other devices' changes come in when the app opens.
+        graph.deviceSync.auto()
+        // Back from the TV's sleep or home screen: an old guide updates as it does when Tiviate starts (Reddit, n8th8n:
+        // sync ran on wake, the guide check only at the first start). The first start is AppRoot's.
+        if (wasHidden) lifecycleScope.launch {
+            val s = graph.settings.settings.first()
+            if (graph.playlists.needsStartSync(s.playlistUpdate, s.updateOnStart)) SyncScheduler.syncNow(this@TiviateActivity, atStart = true, delaySec = 45)
+        }
     }
+
+    /** Tiviate left the screen at least once since it started (see [onStart]). */
+    private var wasHidden = false
 
     override fun onStop() {
         super.onStop()
+        if (!isChangingConfigurations) wasHidden = true
         app.tiviate.ui.phone.Rotation.release()
         // Free the provider connection (many accounts allow only one) whenever the app leaves the screen,
         // unless "Keep playing in the background" goes on with it.
         if (!isChangingConfigurations && !playingInBackground) graph.player.onAppHidden()
+        if (!isChangingConfigurations) graph.deviceSync.auto()
         // A new app icon picked in Settings: switched once Tiviate itself leaves the screen (see AppIcons). Not while a
         // file picker, an external player or the installer runs in Tiviate's task: switching closes the task with them.
         // The pending check first: it is a local read, while asking the system about the task can wait on it.

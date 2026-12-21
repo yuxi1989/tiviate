@@ -16,6 +16,10 @@ import kotlinx.coroutines.flow.Flow
 interface PlaylistDao {
     @Insert suspend fun insert(p: PlaylistEntity): Long
     @Update suspend fun update(p: PlaylistEntity)
+
+    /** An Xtream account's backup address answered while the server didn't: it becomes the server. */
+    @Query("UPDATE playlist SET xtreamServer = :server, xtreamBackupServers = :backups WHERE id = :id")
+    fun moveServerBlocking(id: Long, server: String, backups: String)
     @Query("DELETE FROM playlist WHERE id = :id") suspend fun delete(id: Long)
     @Query("SELECT * FROM playlist WHERE id = :id") suspend fun get(id: Long): PlaylistEntity?
 
@@ -226,6 +230,10 @@ interface ChannelDao {
     )
     suspend fun search(playlistId: Long, ftsQuery: String, limit: Int = 50): List<ChannelEntity>
 
+    /** Names matching the LIKE [pattern] anywhere: Chinese, Japanese and Korean names have no spaces for [search]'s word starts (discussion #141). */
+    @Query("SELECT c.* FROM channel c WHERE c.playlistId = :playlistId AND ${ChannelQuery.VISIBLE} AND c.name LIKE :pattern ORDER BY c.sortIndex LIMIT :limit")
+    suspend fun searchContaining(playlistId: Long, pattern: String, limit: Int = 50): List<ChannelEntity>
+
     /** The names of a playlist's visible channels: search checks its index against them (GitHub #52). */
     @Query("SELECT c.name FROM channel c WHERE c.playlistId = :playlistId AND ${ChannelQuery.VISIBLE}")
     suspend fun visibleNames(playlistId: Long): List<String>
@@ -248,12 +256,24 @@ interface ChannelDao {
     @Query("SELECT c.* FROM channel c WHERE c.playlistId = :playlistId AND c.epgRef IN (:refs) AND ${ChannelQuery.VISIBLE} ORDER BY c.sortIndex")
     suspend fun byEpgRefs(playlistId: Long, refs: List<String>): List<ChannelEntity>
 
+    /** Visible channels in groups that may be the provider's events ("LIVE EVENTS", "PPV"…); EventChannels decides. */
+    @Query(
+        """SELECT c.* FROM channel c WHERE c.playlistId = :playlistId AND ${ChannelQuery.VISIBLE}
+           AND (c.groupName LIKE '%event%' OR c.groupName LIKE '%ppv%' OR c.groupName LIKE '%pay per view%' OR c.groupName LIKE '%nement%')
+           ORDER BY c.sortIndex LIMIT 3000""",
+    )
+    suspend fun eventCandidates(playlistId: Long): List<ChannelEntity>
+
     @Query("SELECT DISTINCT epgRef FROM channel WHERE playlistId = :playlistId AND epgRef IS NOT NULL")
     suspend fun epgRefs(playlistId: Long): List<String>
 
     /** True once a channel of the playlist has a guide (Sports is offered then). */
     @Query("SELECT EXISTS(SELECT 1 FROM channel WHERE playlistId = :playlistId AND epgRef IS NOT NULL)")
     fun hasGuide(playlistId: Long): Flow<Boolean>
+
+    /** True when a channel has an archive: only then is the Catch-up group offered (an empty one trapped the remote). */
+    @Query("SELECT EXISTS(SELECT 1 FROM channel WHERE playlistId = :playlistId AND (catchupType IS NOT NULL OR catchupSource IS NOT NULL OR COALESCE(catchupDays, 0) > 0))")
+    fun hasCatchup(playlistId: Long): Flow<Boolean>
 
     /**
      * Rows of [playlistIds] that may be the same channel: tvg-id or guide id in [ids] (lower case), or the
@@ -356,6 +376,12 @@ interface FavoriteDao {
 
     @Query("UPDATE favorite SET position = :position WHERE playlistId = :playlistId AND stableKey = :key")
     suspend fun setPosition(playlistId: Long, key: String, position: Int)
+
+    @Query("UPDATE favorite SET globalPosition = :position WHERE playlistId = :playlistId AND stableKey = :key")
+    suspend fun setGlobalPosition(playlistId: Long, key: String, position: Int)
+
+    @Query("UPDATE favorite SET globalPosition = NULL")
+    suspend fun clearGlobalPositions()
 }
 
 @Dao

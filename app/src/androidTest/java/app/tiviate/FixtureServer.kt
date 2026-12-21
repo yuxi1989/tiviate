@@ -16,6 +16,10 @@ class FixtureServer {
     private val assets = InstrumentationRegistry.getInstrumentation().context.assets
 
     /** When true every stream answers 404, so tests can bring up the error card. */
+    /** A WebDAV folder for sync (Settings → Sync → WebDAV): the synced setup, or null before the first sync. */
+    @Volatile var davFile: String? = null
+    /** What the made-up AI service was sent (the assistant's requests), newest last. */
+    val aiRequests = java.util.concurrent.CopyOnWriteArrayList<org.json.JSONObject>()
     @Volatile var failStreams = false
 
     /** When true the Xtream live links answer 404 too. */
@@ -26,6 +30,12 @@ class FixtureServer {
 
     /** When true the Xtream account's status (max_connections) takes 3 s to answer. */
     @Volatile var slowAccount = false
+
+    /**
+     * When true the Xtream panel has a third live group, "Late Additions", whose only channel (Cobalt Movies) is in
+     * Entertainment too: its category_ids lists both, the way newer panels put one stream in several groups.
+     */
+    @Volatile var extraLiveGroup = false
 
     /** Reports posted to the stand-in relay (/report), as sent. */
     val reports = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -42,7 +52,8 @@ class FixtureServer {
                     // The report relay (report-relay/): it files the report and answers with its number.
                     path == "/report" && request.method == "POST" -> { reports += request.body.readUtf8(); MockResponse().setBody("""{"number":7}""") }
                     path == "/player_api.php" && query == "get_live_categories" ->
-                        MockResponse().setBody("""[{"category_id":"1","category_name":"News & Sports"},{"category_id":"2","category_name":"Entertainment"}]""")
+                        MockResponse().setBody("""[{"category_id":"1","category_name":"News & Sports"},{"category_id":"2","category_name":"Entertainment"}""" +
+                            (if (extraLiveGroup) """,{"category_id":"3","category_name":"Late Additions"}]""" else "]"))
                     path == "/player_api.php" && query == "get_live_streams" -> MockResponse().setBody(xtreamStreams())
                     // Movies & Series, all on the bundled test stream: "Test Film" and "Test Show" first, then open films by the
                     // Blender Foundation (CC-BY) as a realistic library: backdrops, trailers, episode pictures, a very long series.
@@ -56,6 +67,7 @@ class FixtureServer {
                     path == "/player_api.php" && query == "get_series_info" -> MockResponse().setBody(seriesInfo(seriesId ?: 0))
                     path.startsWith("/tmdb/3/") || path.startsWith("/omdb/") || path.startsWith("/os/api/v1/") -> online(request, path)
                     path.startsWith("/espn/") -> espn(path)
+                    path.startsWith("/ai/v1/") -> ai(request, path)
                     path.startsWith("/img/") -> MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(image(path)))
                     path == "/player_api.php" -> MockResponse().setBody(
                         """{"user_info":{"auth":1,"status":"Active","exp_date":"1924992000","max_connections":"2","active_cons":"0","allowed_output_formats":["m3u8"]}}""",
@@ -66,6 +78,8 @@ class FixtureServer {
                         val rest = path.substringAfter("/u/p/")
                         if (rest.matches(Regex("""\d+\.m3u8"""))) asset("fixture/hls/master.m3u8") else asset("fixture/hls/$rest")
                     }
+                    path == "/dav/tiviate-sync.json" && request.method == "PUT" -> { davFile = request.body.readUtf8(); MockResponse().setResponseCode(201) }
+                    path == "/dav/tiviate-sync.json" -> davFile?.let { MockResponse().setBody(it) } ?: MockResponse().setResponseCode(404)
                     path == "/list.m3u" -> MockResponse().setBody(playlist())
                     // PR #27: one channel listed twice (two links, a multi-source list), then another channel.
                     // Reddit (Mi Box S): a plain MPEG-TS stream that doesn't state its frame rate (no master playlist).
@@ -73,12 +87,31 @@ class FixtureServer {
                     // Rewind live TV (0.7.4): a plain live MPEG-TS channel (12 s of the test video per connection).
                     path == "/livets.m3u" -> MockResponse().setBody("#EXTM3U\n#EXTINF:-1 group-title=\"News\",Live TS\n${url("/live/plain/1.ts")}\n")
                     // Reddit (Cool_Preference4053): a live MPEG-TS channel with two audio languages (English, German), 12 s.
+                    // Raima (TOX3): an HLS playlist that names only the video codec, while its segments also carry sound.
+                    path == "/videocodec.m3u" -> MockResponse().setBody("#EXTM3U\n#EXTINF:-1 group-title=\"News\",Codec Only Video\n${url("/vo/master.m3u8")}\n")
+                    path == "/vo/master.m3u8" -> MockResponse().setBody("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,CODECS=\"avc1.42c01e\"\nmedia.m3u8\n")
+                    path == "/vo/media.m3u8" -> MockResponse().setBody("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:12\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:12.0,\nseg.ts\n#EXT-X-ENDLIST\n")
+                    path == "/vo/seg.ts" -> MockResponse().setHeader("Content-Type", "video/mp2t").setBody(okio.Buffer().apply { write(assets.open("fixture/live/two-audio.ts").use { s -> s.readBytes() }) })
                     path == "/twoaudio.m3u" -> MockResponse().setBody("#EXTM3U\n#EXTINF:-1 group-title=\"News\",Two Audio\n${url("/live/two/1.ts")}\n")
+                    // GitHub #88: a Full HD (1080i) H.264 channel whose sound is MPEG Layer 2, with an AC3 track too.
+                    path == "/fhdmp2.m3u" -> MockResponse().setBody("#EXTM3U\n#EXTINF:-1 group-title=\"News\",FHD MP2\n${url("/live/fhd/1.ts")}\n")
+                    path == "/live/fhd/1.ts" -> MockResponse().setHeader("Content-Type", "video/mp2t").setChunkedBody(
+                        okio.Buffer().apply { write(assets.open("fixture/live/fhd-mp2.ts").use { s -> s.readBytes() }) }, 64 * 1024,
+                    )
+                    // Report #234 (gilvicentefc): a Full HD live channel at a link without an extension, from a server that gives the live
+                    // stream a made-up length and answers any Range with the live stream from its start.
+                    path == "/madeup.m3u" -> MockResponse().setBody("#EXTM3U\n#EXTINF:-1 group-title=\"News\",FHD Live\n${url("/live/madeup/1203")}\n")
+                    path == "/live/madeup/1203" -> {
+                        liveRanges += request.getHeader("Range") ?: "none"
+                        MockResponse().setHeader("Content-Type", "video/mp2t")
+                            .setBody(okio.Buffer().apply { write(assets.open("fixture/live/fhd-mp2.ts").use { s -> s.readBytes() }) })
+                            .setHeader("Content-Length", "2147483647")
+                    }
                     path == "/live/two/1.ts" -> MockResponse().setHeader("Content-Type", "video/mp2t").setChunkedBody(
                         okio.Buffer().apply { write(assets.open("fixture/live/two-audio.ts").use { s -> s.readBytes() }) }, 64 * 1024,
                     )
                     // Chunked, with no length, as a live channel arrives (a known length would make it a seekable file).
-                    path == "/live/plain/1.ts" -> MockResponse().setHeader("Content-Type", "video/mp2t").setChunkedBody(
+                    path.startsWith("/live/plain/") && path.endsWith(".ts") -> MockResponse().setHeader("Content-Type", "video/mp2t").setChunkedBody(
                         okio.Buffer().apply { (0..2).forEach { write(assets.open("fixture/hls/video/seg0$it.ts").use { s -> s.readBytes() }) } }, 64 * 1024,
                     )
                     path == "/repeats.m3u" -> MockResponse().setBody(
@@ -128,20 +161,85 @@ class FixtureServer {
                     path.matches(Regex("""/sep/(video|audio_en|audio_de)\.m3u8""")) -> MockResponse().setBody(liveWindow(path.substringAfterLast('/').substringBefore('.') + "/"))
                     path.matches(Regex("""/sep/(video|audio_en|audio_de)/seg0[0-2]\.ts""")) -> asset("fixture/hls/" + path.removePrefix("/sep/"))
                     path == "/ru-epg.xml" -> MockResponse().setBody(guide(listOf("perviy" to "Первый канал HD", "ntv" to "НТВ")))
+                    // GitHub #105 (iLook): archive-…m3u8 answers with a list of the programme's length whose pieces never come;
+                    // index-… is unknown; timeshift_abs-… plays. Tiviate must move on from the list that never starts.
+                    path == "/stallarch.m3u" -> MockResponse().setBody(
+                        "#EXTM3U url-tvg=\"${url("/ru-epg.xml")}\"\n" +
+                            "#EXTINF:0 catchup=\"flussonic\" catchup-days=\"3\" tvg-name=\"НТВ HD\" group-title=\"Россия\",НТВ HD\n" +
+                            "${url("/channel/stall1/index.m3u8")}\n",
+                    )
+                    path.matches(Regex("""/channel/stall1/(index|timeshift_abs-\d+)\.m3u8""")) -> asset("fixture/hls/master.m3u8")
+                    path.matches(Regex("""/channel/stall1/archive-\d+-\d+\.m3u8""")) -> MockResponse().setBody(
+                        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n" +
+                            (0 until (path.substringAfterLast('-').substringBefore('.').toIntOrNull() ?: 1800) / 4).joinToString("") { "#EXTINF:4.000000,\nhang/seg$it.ts\n" } +
+                            "#EXT-X-ENDLIST\n",
+                    )
+                    path.startsWith("/channel/stall1/hang/") -> MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
+                    path.matches(Regex("""/channel/stall1/index-\d+-\d+\.m3u8""")) -> MockResponse().setResponseCode(404)
+                    path.startsWith("/channel/stall1/") -> asset("fixture/hls/" + path.removePrefix("/channel/stall1/"))
                     path.matches(Regex("""/channel/n595c8c2e/(index|timeshift_abs-\d+)\.m3u8""")) -> asset("fixture/hls/master.m3u8")
                     path.matches(Regex("""/channel/n595c8c2e/(archive|index)-\d+-\d+\.m3u8""")) ->
                         MockResponse().setHeader("Content-Type", "text/html; charset=utf-8").setBody("<h1>Forbidden</h1>")
                     path.startsWith("/channel/n595c8c2e/") -> asset("fixture/hls/" + path.removePrefix("/channel/n595c8c2e/"))
                     // DRM: a ClearKey-protected DASH stream (12 s), named only as "ClearKey" in its manifest.
                     path == "/drm.m3u" -> MockResponse().setBody(drmPlaylist())
+                    // ClearKey from a licence server that answers in a playlist player's format (0.9.5): plain "kid:key" hex,
+                    // or {"kid":"key"} to a GET only; Android's ClearKey takes neither as it comes.
+                    path == "/ckhex.m3u" || path == "/ckget.m3u" -> MockResponse().setBody(
+                        "#EXTM3U\n#EXTINF:-1,Key Server\n#KODIPROP:inputstream.adaptive.license_type=clearkey\n" +
+                            "#KODIPROP:inputstream.adaptive.license_key=${url(if (path == "/ckhex.m3u") "/keys/hex" else "/keys/getonly")}\n" +
+                            "#KODIPROP:inputstream.adaptive.manifest_type=mpd\n${url("/drm/manifest")}\n",
+                    )
+                    path == "/keys/hex" -> { keyRequests += request.method.orEmpty(); MockResponse().setBody("$DRM_KID:$DRM_KEY") }
+                    path == "/keys/getonly" -> {
+                        keyRequests += request.method.orEmpty()
+                        if (request.method == "GET") MockResponse().setBody("{\"$DRM_KID\":\"$DRM_KEY\"}") else MockResponse().setResponseCode(405)
+                    }
+                    // Request headers from the playlist (0.9.5): each stream is served only with its cookie. h1 names it in
+                    // #EXTHTTP, h2 after the link's "|", and h3's comes from the server itself, set as the playlist loads.
+                    path == "/h1.m3u" -> MockResponse().setBody("#EXTM3U\n#EXTINF:-1,Cookie Box\n#EXTHTTP:{\"cookie\":\"x=1\"}\n${url("/guard-x/master.m3u8")}\n")
+                    path == "/h2.m3u" -> MockResponse().setBody("#EXTM3U\n#EXTINF:-1,Pipe Box\n${url("/guard-y/master.m3u8")}|Cookie=y%3D2&User-Agent=Pipe%20Agent\n")
+                    path == "/h3.m3u" -> MockResponse().setHeader("Set-Cookie", "s=3; Path=/").setBody("#EXTM3U\n#EXTINF:-1,Session Box\n${url("/guard-s/master.m3u8")}\n")
+                    path.startsWith("/guard-") -> {
+                        val need = mapOf("x" to "x=1", "y" to "y=2", "s" to "s=3")[path.removePrefix("/guard-").substringBefore('/')]
+                        val ok = need != null && request.getHeader("Cookie").orEmpty().split(';').any { it.trim() == need }
+                        guarded += path.split('/')[1] + if (ok) "" else " (refused)"
+                        if (ok) asset("fixture/hls/" + path.substringAfter('/', "").substringAfter('/')) else MockResponse().setResponseCode(403)
+                    }
+                    // Jio through a playlist proxy (an email, 16 Dec): the proxy redirects to the CDN's manifest with a token,
+                    // and the CDN serves the manifest and its relative segments only with that token (403 otherwise).
+                    path == "/jio.m3u" -> MockResponse().setBody(
+                        "#EXTM3U\n#EXTINF:-1 tvg-id=\"1132\" group-title=\"Entertainment\",Star Plus HD\n" +
+                            "#KODIPROP:inputstream.adaptive.license_type=clearkey\n#KODIPROP:inputstream.adaptive.license_key=$DRM_KID:$DRM_KEY\n" +
+                            "#EXTVLCOPT:http-user-agent=plaYtv/7.1.3 (Linux;Android 13)\n${url("/jioproxy/jtv9.mpd")}?id=1132\n",
+                    )
+                    path == "/jioproxy/jtv9.mpd" -> MockResponse().setResponseCode(302).setHeader("Location", "/cdn/WDVLive/index.mpd?__hdnea__=st~exp~hmac")
+                    path.startsWith("/cdn/WDVLive/") -> {
+                        val token = request.requestUrl?.queryParameter("__hdnea__") == "st~exp~hmac"
+                        jioRequests += path.substringAfterLast('/') + if (token) "" else " (no token)"
+                        when {
+                            !token -> MockResponse().setResponseCode(403)
+                            path.endsWith("/index.mpd") -> asset("fixture/drm/manifest.mpd")
+                            else -> asset("fixture/drm/" + path.substringAfterLast('/'))
+                        }
+                    }
                     path == "/drm/manifest" -> asset("fixture/drm/manifest.mpd")
                     path.startsWith("/drm/") -> asset("fixture" + path)
                     path == "/big.m3u" -> MockResponse().setBody(bigPlaylist())
+                    path == "/bigguide.m3u" -> MockResponse().setBody(bigPlaylist(guide = true))
+                    // As the Fire TV reports' channels: live MPEG-TS links (2923.ts), not HLS.
+                    path == "/bigts.m3u" -> MockResponse().setBody(bigPlaylist(guide = true, ts = true))
+                    path == "/bigguide.xml" -> MockResponse().setBody(guide((1..BIG_COUNT).map { "b$it" to "Big $it" }, programmes = BIG_GUIDE_PROGRAMMES))
                     path == "/epg.xml" -> if (failGuide) MockResponse().setResponseCode(404) else MockResponse().setBody(guide())
                     path.startsWith("/hls/") -> if (failStreams) MockResponse().setResponseCode(404) else asset("fixture" + path)
                     // A Stalker stream server that only serves MAG boxes (Reddit, r/Tiviate: "channels load but won't play").
-                    path.startsWith("/mag/hls/") -> if (request.getHeader("User-Agent")?.contains("MAG200") != true) MockResponse().setResponseCode(403)
-                        else asset("fixture" + path.removePrefix("/mag"))
+                    path.startsWith("/mag/hls/") -> when {
+                        request.getHeader("User-Agent")?.contains("MAG200") != true -> MockResponse().setResponseCode(403)
+                        // Reports #135 #136: the link create_link gave reset every connection without the box's MAC cookie.
+                        path.startsWith("/mag/hls/master.m3u8") && request.getHeader("Cookie")?.contains("mac=") != true ->
+                            MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START)
+                        else -> asset("fixture" + path.removePrefix("/mag"))
+                    }
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -188,6 +286,8 @@ class FixtureServer {
         21L -> """{"info":{"plot":"A secret agent on missions across Europe."},"episodes":{""" +
             """"1":[${episode(2101, 1, 1, "The Barbershop", "A hidden lab under a barbershop.", "2017-05-15")},""" +
             """${episode(2102, 1, 2, "Operation Lisbon", "A chase through Lisbon's old town.", "2017-06-01")},""" +
+            """${episode(2103, 1, 3, "Double Agent", "Nobody is who they seem.", "2017-06-15")},""" +
+            // Listed twice, as some providers do (report #251): shown once.
             """${episode(2103, 1, 3, "Double Agent", "Nobody is who they seem.", "2017-06-15")}],""" +
             """"2":[${episode(2201, 2, 1, "Return of Boris", "An old enemy comes back.", "2018-05-01")},""" +
             """${episode(2202, 2, 2, "Final Mission", "Everything ends in Venice.", "2018-05-15")}]}}"""
@@ -326,8 +426,22 @@ class FixtureServer {
         return bitmap
     }
 
+    /** The method of each request to the test ClearKey licence servers. */
+    val keyRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    /** Each request for a cookie-guarded stream ("guard-x"…), marked "(refused)" when its cookie was missing. */
+    val guarded = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    /** Each file asked of the fake Jio CDN, marked "(no token)" when the request lacked it. */
+    val jioRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    /** The Range header of each request for the made-up-length live channel ("none" when it had none). */
+    val liveRanges = java.util.concurrent.CopyOnWriteArrayList<String>()
+
     /** The actions the fake Stalker portal was asked for, in order. */
     val stalkerActions = java.util.concurrent.CopyOnWriteArrayList<String>()
+    /** The same as "type/action" ("vod/create_link"). */
+    val stalkerCalls = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     /**
      * A Stalker portal (at /c/, its API at /portal.php) for the MAC 00:1A:79:00:00:01 only: a token, two genres and the
@@ -336,7 +450,9 @@ class FixtureServer {
     private fun stalker(request: RecordedRequest): MockResponse {
         val q = request.requestUrl!!
         val action = q.queryParameter("action").orEmpty()
+        val type = q.queryParameter("type").orEmpty()
         stalkerActions += action
+        stalkerCalls += "$type/$action"
         fun js(body: String) = MockResponse().setBody("""{"js":$body}""")
         if (request.getHeader("Cookie")?.contains("mac=00:1A:79:00:00:01") != true) return js("[]")
         if (action != "handshake" && request.getHeader("Authorization") != "Bearer FIXTURE-TOKEN") return js(""""Authorization failed."""")
@@ -345,13 +461,35 @@ class FixtureServer {
             "get_genres" -> js("""[{"id":"*","title":"All"},{"id":"1","title":"News & Sports"},{"id":"2","title":"Entertainment"}]""")
             "get_all_channels" -> js(
                 channelNames.mapIndexed { i, name ->
-                    """{"id":"${100 + i}","name":"$name","number":"${i + 1}","cmd":"ffmpeg http://localhost/ch/hls_$i.m3u8","tv_genre_id":"${if (i < 2) 1 else 2}","xmltv_id":"ch$i"}"""
+                    // Aurora News keeps a 3-day archive (72 hours), played through the portal's guide (GitHub #111).
+                    val archive = if (i == 0) ""","tv_archive":"1","tv_archive_duration":"72"""" else ""
+                    """{"id":"${100 + i}","name":"$name","number":"${i + 1}","cmd":"ffmpeg http://localhost/ch/hls_$i.m3u8","tv_genre_id":"${if (i < 2) 1 else 2}","xmltv_id":"ch$i"$archive}"""
                 }.joinToString(",", """{"total_items":5,"data":[""", "]}"),
             )
-            "create_link" -> {
-                val i = Regex("hls_([0-9]+)").find(q.queryParameter("cmd").orEmpty())?.groupValues?.get(1) ?: "0"
-                js("""{"cmd":"ffmpeg ${url("/mag/hls/master.m3u8")}?ch=$i&play_token=fresh"}""")
+            "create_link" -> when (type) {
+                // Films, episodes and the archive play the same test stream, with a fresh token too.
+                "vod", "tv_archive" -> js("""{"cmd":"ffmpeg ${url("/mag/hls/master.m3u8")}?$type=1&play_token=fresh"}""")
+                else -> {
+                    val i = Regex("hls_([0-9]+)").find(q.queryParameter("cmd").orEmpty())?.groupValues?.get(1) ?: "0"
+                    js("""{"cmd":"ffmpeg ${url("/mag/hls/master.m3u8")}?ch=$i&play_token=fresh"}""")
+                }
             }
+            // GitHub #108: two films in one group, and a series of three episodes in one season.
+            "get_categories" -> js(if (type == "series") """[{"id":"9","title":"Portal Drama"}]""" else """[{"id":"*","title":"All"},{"id":"3","title":"Portal Action"}]""")
+            "get_ordered_list" -> when {
+                q.queryParameter("movie_id") != null -> js("""{"total_items":1,"data":[{"id":"7:1","name":"Season 1","cmd":"season-7-1","series":[1,2,3]}]}""")
+                type == "series" -> js("""{"total_items":1,"max_page_items":14,"data":[{"id":"7","name":"Portal Series","category_id":"9","description":"A portal's series."}]}""")
+                else -> js("""{"total_items":2,"max_page_items":14,"data":[{"id":"501","name":"Portal Film","cmd":"/media/file_501.mpg","category_id":"3"},{"id":"502","name":"Second Portal Film","cmd":"/media/file_502.mpg","category_id":"3"}]}""")
+            }
+            // The portal's own guide: the hours of the asked day, each its own programme id.
+            "get_simple_data_table" -> {
+                val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).parse(q.queryParameter("date").orEmpty())?.time?.div(1000) ?: 0L
+                js((0 until 24).joinToString(",", """{"total_items":24,"max_page_items":24,"data":[""", "]}") { h ->
+                    """{"id":"p$h","start_timestamp":"${day + h * 3600}","stop_timestamp":"${day + (h + 1) * 3600}","mark_archive":"1"}"""
+                })
+            }
+            // GitHub #109: this portal's login is user / pass.
+            "do_auth" -> js(if (q.queryParameter("login") == "user" && q.queryParameter("password") == "pass") "true" else "false")
             else -> js("{}")
         }
     }
@@ -398,19 +536,21 @@ class FixtureServer {
         appendLine(url("/drm/manifest") + "?wrong=1")
     }
 
-    private fun bigPlaylist() = buildString {
-        appendLine("#EXTM3U")
+    /** [guide]: with tvg-ids and a guide of [BIG_GUIDE_PROGRAMMES] programmes a channel, the size of the Fire TV reports' (100,000). */
+    private fun bigPlaylist(guide: Boolean = false, ts: Boolean = false) = buildString {
+        appendLine(if (guide) """#EXTM3U url-tvg="${url("/bigguide.xml")}"""" else "#EXTM3U")
         for (i in 1..BIG_COUNT) {
-            appendLine("""#EXTINF:-1 tvg-chno="$i",Big $i""")
-            appendLine(url("/hls/master.m3u8") + "?big=$i")
+            appendLine(if (guide) """#EXTINF:-1 tvg-id="b$i" tvg-chno="$i",Big $i""" else """#EXTINF:-1 tvg-chno="$i",Big $i""")
+            appendLine(if (ts) url("/live/plain/$i.ts") else url("/hls/master.m3u8") + "?big=$i")
         }
     }
 
     private fun xtreamStreams() = channelNames.mapIndexed { i, name ->
-        """{"num":${i + 1},"name":"$name","stream_id":${i + 1},"stream_icon":"","epg_channel_id":"ch$i","category_id":"${if (i < 2) 1 else 2}","tv_archive":0}"""
+        val groups = if (extraLiveGroup && i == 2) ""","category_ids":[2,3]""" else ""
+        """{"num":${i + 1},"name":"$name","stream_id":${i + 1},"stream_icon":"","epg_channel_id":"ch$i","category_id":"${if (i < 2) 1 else 2}"$groups,"tv_archive":0}"""
     }.joinToString(",", "[", "]")
 
-    private fun guide(channels: List<Pair<String, String>> = channelNames.mapIndexed { i, name -> "ch$i" to name }): String {
+    private fun guide(channels: List<Pair<String, String>> = channelNames.mapIndexed { i, name -> "ch$i" to name }, programmes: Int = 16): String {
         val now = System.currentTimeMillis()
         val slot = 30 * 60_000L
         val start = now - now % slot - 2 * slot
@@ -422,14 +562,58 @@ class FixtureServer {
             channels.forEach { (id, name) ->
                 // Beacon Sports' shows are sport (Sports on now lists them); the titles stay the same for the other tests.
                 val category = if (name == "Beacon Sports") "<category>Sports</category>" else ""
-                for (k in 0 until 16) {
+                for (k in 0 until programmes) {
                     val s = start + k * slot
                     // The scores tests' live game: on Beacon Sports now and for at least the next hour.
                     val sub = if (name == "Beacon Sports" && k in 1..4) "<sub-title>Arsenal v Chelsea</sub-title>" else ""
-                    appendLine("""<programme start="${fmt(s)}" stop="${fmt(s + slot)}" channel="$id"><title>$name Show ${k + 1}</title>$sub$category<desc>Episode ${k + 1} of $name.</desc></programme>""")
+                    // Aurora News' show on now is a first showing (the guide's "New").
+                    val isNew = if (name == "Aurora News" && k == 2) "<new/>" else ""
+                    // GitHub #102: Aurora News' programmes have a picture.
+                    val icon = if (name == "Aurora News") """<icon src="${url("/img/prog_$k.png")}"/>""" else ""
+                    appendLine("""<programme start="${fmt(s)}" stop="${fmt(s + slot)}" channel="$id"><title>$name Show ${k + 1}</title>$sub$category<desc>Episode ${k + 1} of $name.</desc>$isNew$icon</programme>""")
                 }
             }
             appendLine("</tv>")
+        }
+    }
+
+    /**
+     * A made-up AI service in OpenAI's chat format, for the assistant's tests: "subtitles" changes the subtitle size,
+     * "radar" explains the Radar setting, anything else gets a plain answer; after a tool it says what happened.
+     */
+    private fun ai(request: RecordedRequest, path: String): MockResponse {
+        if (path.endsWith("/models")) return MockResponse().setBody("""{"data":[{"id":"fixture-small"},{"id":"fixture-large"}]}""")
+        val body = org.json.JSONObject(request.body.readUtf8())
+        aiRequests += body
+        val messages = body.getJSONArray("messages")
+        val last = messages.getJSONObject(messages.length() - 1)
+        fun reply(message: org.json.JSONObject, finish: String) = MockResponse().setBody(
+            org.json.JSONObject().put("choices", org.json.JSONArray().put(org.json.JSONObject().put("finish_reason", finish).put("message", message.put("role", "assistant")))).toString(),
+        )
+        fun answer(text: String) = reply(org.json.JSONObject().put("content", text), "stop")
+        fun call(name: String, args: org.json.JSONObject) = reply(
+            org.json.JSONObject().put("content", org.json.JSONObject.NULL).put(
+                "tool_calls",
+                org.json.JSONArray().put(org.json.JSONObject().put("id", "call_${messages.length()}").put("type", "function").put("function", org.json.JSONObject().put("name", name).put("arguments", args.toString()))),
+            ),
+            "tool_calls",
+        )
+        if (last.getString("role") == "tool") {
+            val result = last.getString("content")
+            return answer(
+                when {
+                    result.startsWith("Changed") -> "Subtitles are Large now."
+                    result.contains("recent_log") -> "The server stopped sending the picture. If it keeps happening, send a report."
+                    else -> "Radar is in Settings, under TV guide."
+                },
+            )
+        }
+        val q = last.getString("content").lowercase()
+        return when {
+            "subtitle" in q -> call("change_setting", org.json.JSONObject().put("id", "setting_subtitle_size").put("value", "LARGE"))
+            "radar" in q -> call("setting_details", org.json.JSONObject().put("id", "setting_show_radar"))
+            "stopping" in q -> call("playback_check", org.json.JSONObject())
+            else -> answer("Hello from the test AI.")
         }
     }
 
@@ -450,6 +634,7 @@ class FixtureServer {
 
     companion object {
         const val BIG_COUNT = 400
+        const val BIG_GUIDE_PROGRAMMES = 250
         /** Films and series in the fixture's Movies & Series (5 + 3). */
         const val LIBRARY_COUNT = 8
         /** When "Agent 327" last got episodes (seconds, as Xtream sends it). */

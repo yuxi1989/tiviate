@@ -36,6 +36,8 @@ object ThemeState {
     var twoLineTitles by mutableStateOf(false)
     var clockSize by mutableStateOf(ClockSize.MEDIUM)
     var clockShowDate by mutableStateOf(false)
+    var showStreamBadges by mutableStateOf(true)
+    var solidInfoBar by mutableStateOf(false)
     var loadingSpinner by mutableStateOf(true)
     var guideLogosFirst by mutableStateOf(false)
     var bigLogos by mutableStateOf(false)
@@ -53,6 +55,8 @@ object ThemeState {
         twoLineTitles = s.twoLineTitles
         clockSize = s.clockSize
         clockShowDate = s.clockShowDate
+        showStreamBadges = s.showStreamBadges
+        solidInfoBar = s.solidInfoBar
     }
 }
 
@@ -79,7 +83,8 @@ object Tokens {
         BackgroundTheme.BLUE_GREY -> Color(0xFF2E3F50)
     }
     val Text = Color(0xFFEAF2FF)
-    val TextSecondary = Color(0xFF8DA2C0)
+    // Brighter than the first 0xFF8DA2C0: times, descriptions and past shows were hard to read from the sofa (Reddit, 17 Dec).
+    val TextSecondary = Color(0xFFA9BBD6)
     val Blue = Color(0xFF2D6BFF)
 
     /** The accent colour (named Cyan for its default). */
@@ -104,6 +109,8 @@ object Tokens {
     val Radius = 14.dp
     val Shape = RoundedCornerShape(Radius)
     val SmallShape = RoundedCornerShape(10.dp)
+    /** Settings rows and other list rows (Expressive look: rounder than cards' content). */
+    val RowShape = RoundedCornerShape(18.dp)
     val PillShape = RoundedCornerShape(50)
 
     /** Focused rows and cards: a glow of the accent over the raised surface (white text stays readable). */

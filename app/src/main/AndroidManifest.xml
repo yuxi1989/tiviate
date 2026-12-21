@@ -40,10 +40,18 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
+        <!-- Updates: which app installs an APK, so the system installer is asked by name (discussion #148). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
     </queries>
 
+    <!-- enableOnBackInvokedCallback=false: with targetSdk 36 (the Play build) Back would no longer reach
+         MainActivity.dispatchKeyEvent, and a held Back on the remote jumps back to the player. -->
     <application
         android:name=".TiviateApp"
+        android:enableOnBackInvokedCallback="false"
         android:allowBackup="false"
         android:banner="@drawable/banner"
         android:icon="@mipmap/ic_launcher"
@@ -191,6 +199,9 @@
             </intent-filter>
         </activity-alias>
 
+        <receiver
+            android:name=".player.PlayerChosenReceiver"
+            android:exported="false" />
         <receiver
             android:name=".BootReceiver"
             android:exported="true">

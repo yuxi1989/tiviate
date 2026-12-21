@@ -38,10 +38,9 @@ data class DisplayModeInfo(val id: Int, val width: Int, val height: Int, val ref
 object DisplayModeMatcher {
     fun pick(modes: List<DisplayModeInfo>, current: DisplayModeInfo, frameRate: Float): DisplayModeInfo? {
         if (frameRate <= 1f) return null
-        val sameSize = modes.filter { it.width == current.width && it.height == current.height }
-        return sameSize
-            .filter { isMultiple(it.refreshRate, frameRate) }
-            .minWithOrNull(compareBy({ (it.refreshRate / frameRate).roundToInt() }, { -it.refreshRate }))
+        val matches = modes.filter { it.width == current.width && it.height == current.height && isMultiple(it.refreshRate, frameRate) }
+        // The highest up to 60 Hz: 25 fps → 50 Hz, not the TV's 25 Hz (discussion #121); above 60 Hz only when nothing lower fits.
+        return matches.filter { it.refreshRate <= 60.5f }.maxByOrNull { it.refreshRate } ?: matches.minByOrNull { it.refreshRate }
     }
 
     private fun isMultiple(refresh: Float, fps: Float): Boolean {
@@ -70,4 +69,14 @@ fun videoFrame(mode: DisplayMode, zoomPercent: Int, containerW: Int, containerH:
     }
     val z = zoomPercent.coerceIn(50, 300) / 100f
     return IntSize(Math.round(w * z), Math.round(h * z))
+}
+
+/** The video's size to lay out: while the next channel's isn't known yet (0×0), the last one's. */
+fun keptVideoSize(current: IntSize, last: IntSize): IntSize = if (current.width > 0 && current.height > 0) current else last
+
+/** GitHub #81: a held Left/Right in the archive goes faster the longer it is held: the set skip, then 1, then 5 minutes. */
+fun archiveStepSec(heldMs: Long, skipSec: Int): Int = when {
+    heldMs < 1_500 -> skipSec
+    heldMs < 4_000 -> maxOf(skipSec, 60)
+    else -> maxOf(skipSec, 300)
 }

@@ -56,6 +56,19 @@ class ReminderTest {
         fixtures.shutdown()
     }
 
+    /** GitHub #94: with "Switch to the channel when it starts" on, an unanswered reminder switches when the programme starts. */
+    @Test
+    fun withAutoSwitchAnUnansweredReminderSwitchesWhenTheProgrammeStarts() {
+        runBlocking { graph.settings.update { it.copy(reminderAutoSwitch = true) } }
+        val first = graph.player.current.value!!
+        Remote.up() // another channel
+        rule.waitUntil(10_000) { graph.player.current.value.let { it != null && it.stableKey != first.stableKey } }
+        val r = app.tiviate.data.Reminder(System.currentTimeMillis() + 4_000, first.playlistId, first.stableKey, "Show", first.name)
+        runBlocking { Reminders.fire(context, r) }
+        rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("reminder_prompt") }
+        rule.waitUntil(15_000) { graph.player.current.value?.stableKey == first.stableKey && !rule.onAllNodesWithTagExists("reminder_prompt") }
+    }
+
     @Test
     fun remindMeOnALaterProgrammeThenWatchItWhenItStarts() {
         Remote.right()
@@ -82,6 +95,9 @@ class ReminderTest {
         // It comes up while Tiviate is open: Watch plays the channel fullscreen.
         Remote.down() // leave Aurora News so Watch has something to switch
         Remote.ok()
+        // OK on a show still to come offers Remind me / Record / Watch now.
+        rule.waitForIdle()
+        if (rule.onAllNodesWithTagExists("upcoming_choices")) rule.onNodeWithTag("choice_Watch now", useUnmergedTree = true).activate()
         rule.waitUntil(5_000) { graph.player.current.value?.name == "Beacon Sports" }
         runBlocking { Reminders.fire(context, reminder) }
         rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("reminder_prompt") }

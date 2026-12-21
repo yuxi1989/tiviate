@@ -17,6 +17,8 @@ sealed interface Screen {
     data object Search : Screen
     /** Sport on now and later today in the guide (Search's sports mode). */
     data object Sports : Screen
+    /** GitHub #77: what just started and what starts soon. */
+    data object Radar : Screen
     data object Settings : Screen
     data class ManageChannels(val playlistId: Long, val category: app.tiviate.data.Category, val reorder: Boolean) : Screen
     data class ManageGroups(val playlistId: Long) : Screen
@@ -37,6 +39,8 @@ sealed interface Screen {
     data object Recordings : Screen
     /** Up to four channels at once. */
     data object MultiView : Screen
+    /** "Ask Tiviate": the AI assistant. */
+    data object Assistant : Screen
 }
 
 /** A tiny back stack; screens are cheap to recreate and state that must survive lives in view models/DB. */
@@ -44,6 +48,8 @@ class Navigator(initial: Screen) {
     private val stack = mutableStateListOf(initial)
 
     val current: Screen get() = stack.last()
+    /** Every open screen, oldest first. */
+    val entries: List<Screen> get() = stack
     val canGoBack: Boolean get() = stack.size > 1
     /** The screen under the current one, if any. */
     val previous: Screen? get() = stack.getOrNull(stack.lastIndex - 1)

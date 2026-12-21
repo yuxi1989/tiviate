@@ -2,6 +2,474 @@
 
 All notable changes to Tiviate. Versions follow `versionName` in `app/build.gradle.kts`.
 
+## 0.9.9 — 2026-12-21
+
+### New
+- **Ask Tiviate, an AI assistant with your own key** (Settings → AI assistant): Claude, ChatGPT, Gemini, Grok, DeepSeek,
+  Qwen, Kimi, GLM, MiniMax, Mistral, Groq, OpenRouter, Ollama on your computer, or any OpenAI-compatible service. Ask in
+  your own words, typed or spoken:
+  - live TV: play a channel by name or number, the previous channel, a group's channels, favourites, what's on now and
+    later, Radar, a programme from the archive or from its start;
+  - the player: pause, skip forward and back, speed, reload, picture-in-picture, another link, another player (VLC),
+    sound and subtitle tracks, the sleep timer;
+  - Movies & Series: find titles and play them (a film from where you stopped, a series' next episode), Continue
+    watching, My list, recently added, categories; play a recording;
+  - multi-view with the channels you name; hide, show and rename channels and groups (with Undo); find the channels
+    without a guide and link the right one (with Undo);
+  - Sports: today's, yesterday's and tomorrow's games with scores and the channels showing them, following teams;
+  - reminders and recordings (also every episode of a show), and cancelling the ones still to come;
+  - playlists: switch, update, when an Xtream account expires; Tiviate's version and updates;
+  - settings: changes 110+ of them (each with Undo) and says where the others are, with a button that opens them;
+  - "how do I…" questions about the whole app, and "why isn't this channel playing?" from Tiviate's own log, with a
+    button that sends the developer a report.
+  In the side menu, in Search (the sparkle next to the microphone, or "Ask Tiviate about…" when nothing is found), as a
+  player option card (so a remote button can open it), on phones, and from a phone on the same Wi-Fi ("Type on your
+  phone": type or speak there, for Fire TV whose microphone is Alexa's). It remembers the conversation after a restart.
+  Off until you choose a service; your logins and links never go to the AI, and the key stays on the device (see
+  PRIVACY.md).
+- **AI subtitles** (Settings → AI assistant, each off until you turn it on): **translate subtitles** into your language
+  as they appear, and, as a test, **live subtitles from the sound** with a service that offers speech-to-text (OpenAI,
+  Groq).
+- **Sports and Radar open at once**: they load in the background from the TV guide on the device (Reddit).
+- **Subtitle size, position and background** (Settings → Playback), over the TV's caption style (#165).
+- **"All channels in all playlists"** in the groups (Settings → Appearance → Groups list) (#139).
+- **The channel list alone**: Settings → Appearance → Screens → "The channel's details beside the list" (discussion #131).
+- **The Sources tile names each link** with its playlist and, once played, its resolution (discussion #167).
+- **"Catch-up" in the corner while the archive plays** can be turned off (Settings → Playback) (#105).
+
+### Fixed
+- **Car screens (Android Automotive)**: a shaky tap on the channel tile scrolled the row instead of opening the list, and
+  Back did nothing; Back now opens the TV guide on screens that never turn upright (#155).
+- **An archive link that loads its list and then never plays** gives way to the next kind of link by itself (iLook, #105).
+- **The Archive tile** shows in fullscreen on phones too, and opens the channel's programmes (#105).
+- **Reports now say which video and sound decoders a channel used** and how much was loaded when it stopped, to find why
+  some Full HD channels stop after a second (Reddit).
+
+## 0.9.8 — 2026-12-21
+
+### Fixed
+- **Out of memory on Fire TV sticks**: the player's buffer now stays within a quarter of the app's memory (a film could fill
+  it), and a playlist whose server is gone or a guide link that always fails no longer makes every start, and every return
+  from the home screen, download all the guides again (reports 280–295).
+- **Live TV rewind ran out of memory** on channels that stop marking keyframes (report #289), and lets go of the channel's
+  connection when it's left or gives up (#159).
+- **Pressing "Up one folder" quickly in the file browser closed Tiviate** (report #261).
+- **On TVs, "Restore a backup" works with the remote**: Tiviate's own folder list opens in the folder backups are saved to,
+  where Fire TV's picker showed the file but couldn't select it (Reddit).
+- **Updates opened a file manager on Haier TVs**: Tiviate now asks Android's installer by name (discussion #148).
+- **"Match TV refresh rate" picked 25 or 30 Hz** on TVs that offer them: 25 fps now gets 50 Hz and 30 fps 60 Hz
+  (discussion #121).
+- **Search found Chinese, Japanese and Korean words only at the start of a name**: now anywhere in it (discussion #141).
+- **A new group added by an Xtream provider didn't appear**: a channel now shows in every group the provider lists it in
+  (Reddit, #161).
+- **The channel list described the live programme while an archived one played** (#153).
+- **Guide downloads stalled at about 76 % over HTTP/2** (#163).
+- **Big M3U panels**: a `get.php` link that times out or answers HTTP 884 loads through the panel's API; Choose countries
+  works on phones and keeps Norway; a deleted playlist leaves the list at once (#164).
+- **A recording cut short by Android stayed "Recording"** for ever: it goes on in the same file or ends with what it saved
+  (#157, #162); every recording gets a file of its own (#158); series recordings are booked by the background update too (#144).
+- **Back from another player** (VLC, MX) with "Always open channels in another player", Tiviate's own player no longer starts
+  the channel again (Reddit).
+- **"Show the status bar when the phone is upright" off** now stays off after fullscreen video, and the video reaches the top
+  (#73, email).
+- **Phones held sideways at small sizes**: the info bar stays at the bottom and the option tiles keep their labels (#150).
+- **A provider's 407** now says the account is in use elsewhere, instead of "Can't reach the stream".
+
+### New
+- **Recording channels whose sound comes separately** (a folder with the picture and every sound track). Contributed by
+  @dav-hofmann (#154).
+- **Full stereo upmix** with an adjustable rear speaker level. Contributed by @TychoKamphuis (#147).
+- **Settings → Playback → "Restart a channel stuck loading after"**, 5 to 30 seconds (Reddit).
+- **Settings → TV guide → "Show Radar"** to take Radar out of the side menus (Reddit).
+- **Phones: the channel list** has a tinted row for the playing channel, a › that opens a channel's programmes and grey
+  progress bars on the others (#145).
+- **Phones: programme descriptions** under what's on and under each programme in This channel, with "Programme descriptions"
+  on; before, only a programme's details showed them (#146).
+
+### Security
+- **Wrong phone-link codes lock it for a while**, twice as long each time. Contributed by @rburns51 (#160).
+
+Thanks to @rburns51 for #144, #158, #159, #160, #161 and #162, and to @djjuniord-boop for the patches in #164.
+
+## 0.9.7 — 2026-12-17
+
+### Fixed
+- **Tiviate could close while streams loaded** when two connections stored a server's cookies at the same moment (report #249).
+- **A series' season closed Tiviate** when the provider listed an episode twice; it is shown once now, and "next episode" no
+  longer plays it again (report #251).
+- **Picking subtitles reset the sound track to the first one** with subtitles on "for all channels" (GitHub #137).
+- **"Match TV refresh rate" never switched with tunneling on** for streams that don't state their frame rate (most MPEG-TS
+  channels): Tiviate now counts the frames shown to find it (discussion #121).
+- **The "New" mark broke into one letter per line** in a tight row (GitHub #97).
+
+### Improved
+- **Easier to read**: times, descriptions and past programmes in a brighter colour, past programmes no longer faded, and the info
+  banner dark behind all its text instead of fading out under the channel name (Reddit).
+- **Programmes booked to record have a red dot in the TV guide**, so they aren't booked twice (Reddit).
+- **Recordings in the player's options** (once there are any), next to Movies & Series, which now has its own icon (Reddit).
+- **Record after the end: 45 and 90 minutes** too, for sports that run long (Reddit).
+- **Search**: the channel playing has the green bars, and what's on now has its progress bar (GitHub #124).
+- **Home screen rows on Fire TV** with launchers that show them, such as Projectivy (discussion #133).
+- **Audio, subtitle and quality picks find their track by what it is**, not its place in a list that may have changed while the
+  picker was open. Contributed by @rodvieirasilva (#135).
+
+## 0.9.6 — 2026-12-16
+
+### Fixed
+- **Live TV froze while the sound played on** with some boxes' own video decoder (Reddit and report #240, Google TV
+  Streamer): when no new picture comes for six seconds while the sound plays, Tiviate switches to the software video
+  decoder by itself and carries on (the same as "Prefer software video decoder"), and the report says so.
+- **The sound track picked on a channel is remembered for it** too, like the subtitles in 0.9.5 (GitHub #134, zlxyc).
+- **The archive of "append" playlists asked a wrong address** when the channel's link had no query: `manifest.mpd&offset=…`
+  instead of `manifest.mpd?offset=…`, which servers refused (report #232).
+- **Playback stopped with "Detaching surface timed out"** on slower boxes as the picture moved between the guide's preview and
+  fullscreen, in the archive and live (report #237, Vontar X3): the player now waits for the box.
+- **The phone guide could close Tiviate** when the channel list emptied (a playlist update) while it was finding the channel
+  playing (report #231).
+
+### Improved
+- **Movies & Series in the player's options** (after Exit), so it is one press away also with the TV guide turned off
+  (discussion #15).
+- **Settings → Appearance → "Solid black info bar"**: the info bar on solid black instead of a fade over the picture
+  (Reddit).
+- **Phones, Back at the first screen while the sound plays on in the background** leaves Tiviate as Home does, instead of
+  closing it: coming back no longer starts the stream again (GitHub #115).
+- **Match TV refresh rate**: the setting's text says what it does, 50 Hz for 25 or 50 fps and 60 Hz for 30 or 60 fps
+  (discussion #121).
+
+## 0.9.5 — 2026-12-16
+
+### Fixed
+- **Channels that said "Your provider denied access" or "This channel's protection couldn't be unlocked" while other
+  players showed them.** Tiviate now reads playlists the way those players do:
+  - request headers from `#EXTHTTP:{"cookie":…}` lines, from Kodi's `link|Cookie=…&User-Agent=…`, and from Kodi's
+    `stream_headers` / `manifest_headers`, sent with every request for the channel (stream, pieces, licence, multi-view,
+    recording);
+  - cookies a server sets are sent back to it while Tiviate is open;
+  - a DASH manifest reached with a token in its address passes the token on to its pieces (`manifest.mpd?token=…`
+    links that stayed black, GitHub #127);
+  - ClearKey licence servers that answer with plain `kid:key`, `{"kid":"key"}` or base64 keys, or take only a GET.
+- **The remote froze while a very big guide updated** on slower TVs (GitHub #130, TCL Android 9): the guide is now read
+  at background priority with short pauses, so the screen keeps answering; the update takes a few seconds longer.
+- **Subtitles picked on a channel are remembered for it** (a language, or Off) and come back when you return, whatever
+  "Enable subtitles on all channels" says (GitHub #126, zlxyc).
+
+### Improved
+- **Channel list with the small video window**: the columns are shares of the screen, so on every TV the third column
+  holds the whole video window with the full description under it (discussion #121's sketch; GitHub #127).
+- **Right on a programme beside the channel list** opens its whole description, picture and times (GitHub #127).
+- **TV guide**: the description at the top uses all the room there is instead of four lines (discussion #132).
+- **Search**: each channel found shows what's on now (GitHub #124, trmdi).
+- **Match TV refresh rate**: the report now says the channel's frame rate, the screen's mode, the modes on offer and the
+  one picked (discussion #121).
+
+## 0.9.4 — 2026-12-16
+
+### Fixed
+- **Full HD channels looping**: a channel started for a moment, then loaded again every 20 to 40 seconds, with no
+  error, while other players showed it fine (report #234, gilvicentefc). Its server gives the live stream a made-up
+  length, and the player went to that "end" to measure the stream, on a second connection that never brought the
+  picture. Live channels are now read as they come, as other players do; films, recordings and the archive keep
+  their length for seeking. A stream stuck loading is now written in the report too.
+
+## 0.9.3 — 2026-12-16
+
+### New
+- **Stalker portals: Movies & Series.** A portal's films and series now load into Movies & Series, in the portal's
+  groups, as for an Xtream login; series open on their seasons and episodes, and everything plays through a fresh link
+  from the portal (GitHub #108, kidkanjas). Series that older portals list among their films show as series too.
+- **Stalker portals: the archive.** Channels with an archive on the portal (tv_archive) can play aired programmes, from
+  the TV guide or with Left, through the portal's own guide (GitHub #111).
+
+### Fixed
+- **Phone guide: a sideways drag turned into scrolling** when the finger drifted up or down. Which way a drag goes is
+  now decided at its start, and a sideways one stays sideways (GitHub #123, trmdi).
+
+### Improved
+- **The player's channel list with the preview window**: the programme's description goes under the video, whole,
+  instead of four lines at the foot of the programmes (discussion #121, puxxi2003).
+- **Multi-view, one big and three small**: hold OK on a small picture (double tap or long press on a touch screen) to
+  make it the big one (discussion #122, AlexYangYH).
+
+## 0.9.2 — 2026-12-15
+
+### A new look on TV
+- **TV guide**: each show says how long is left (or "Starts in 7 min") and when it ends, with the episode and a "New"
+  mark; the time now in a bubble over its line; moving bars on the channel playing; a channel without a guide is one
+  quiet row ("No guide · OK plays the channel"). Shows can be coloured by genre (Settings → Appearance, off by default).
+  Shows too short for a name are joined into one tile ("+3"), and a time label is shown whole or not at all.
+- **OK on a show still to come** offers Remind me, Record and Watch now. The long-press options are grouped in panels.
+- **Search**, **Sports** (the day, "Live events only" and the leagues on the left, the big game beside the preview on
+  top, the games by state below, placeholders while loading) and **Radar** (the kinds with how many shows each has, a
+  timeline with a Now line that opens on what just started, the show's details on the right).
+- **Movies & Series**: film and series pages with the poster, the facts, the story and the credits; Play goes on where
+  you stopped ("Resume from 12:40 · S1 E3"); seasons as tabs and episodes as cards; "More like this" from the same group.
+- **The player's channel list**: the groups with icons and counts as in the guide, on solid panels; the programme on
+  now marked in a channel's list.
+- **Add playlist**, **Settings** and the **welcome screen** redesigned.
+
+### Phones
+- **Live**: the playlist first in the row under the video, and a channel search right there (the video keeps playing).
+- **TV guide**: one straight line for the time now; short shows joined; one short line under each title; an hour on
+  screen by default (Settings → TV guide changes it); the Now button only once now is out of view.
+- **Movies & Series**: a carousel that no longer shakes the page and shows the whole poster; "Show all ›" beside each
+  row; new film and series pages with Play across the width.
+- **The tabs stay on Search and Settings.** Settings pages scroll under a small title bar, and a long value no longer
+  squeezes the setting's name.
+- **Add playlist**: the button stays at the bottom within reach; rarely used fields fold under "Advanced".
+
+### Fixed
+- **The phone guide's first tiles shook while dragging** (GitHub #89).
+- **The guide's top area**: a programme's picture ran over its title and description on some screens; the picture now only
+  shows where the text keeps its room (GitHub #113).
+- **On phones, Back, Save or Cancel on a playlist's edit page went to the top of Settings**; it now returns to Playlists (GitHub #116).
+- **Channels from iptv-org playlists found no guide**: their ids carry the feed ("arte.de@SD") and guides write "ARTE.de"; they now match (GitHub #114).
+- **Catch-up showed the programme on air now** in the info bar and under the phone's video; it shows the one being watched (reports #229).
+- **Device sync emptied the guide** on the other TV when the playlists differed: it now loads the guide again after the
+  channels, and a TV waking from sleep checks for an old guide as Tiviate does at start (Reddit, n8th8n).
+- **Films could play stretched** with no way to fix it: the film player has a Display button (Fit, Stretch, Fill screen…),
+  kept apart from live TV's (Reddit, n8th8n).
+- **Back from a search result** puts the focus on that result again, not in the search box (Reddit, n8th8n).
+- **"Two-line channel names"** now also works in the TV guide (Reddit, Habsforthewin).
+- **Reorder on phones**: a picked group or channel goes to the top or the bottom in one tap (Reddit, opolanin26).
+- **Radar**: after choosing a kind, Right goes to its newest show that started.
+- **A car screen's system bar covered the video and the menu** (a bar that can't be hidden, at the top): Tiviate now
+  keeps clear of it on such screens (GitHub #120).
+- **New setting**: Settings → Appearance → "Show video and sound details" hides the resolution and sound badges in the
+  info bar (Reddit, Fickle_Orange_1787).
+- **After switching playlists** the guide's top showed the last playlist's programme.
+- **Left onto the show on air** now brings the guide back to now.
+- **Back** with "Download season" or a text box open left the page; Back now also closes "Who's watching?".
+- **Focus rings cut off** at the edges of lists and dialogs.
+- **Search or Sports → full screen → Back** opens the guide on the playing channel's group.
+- **"The episodes couldn't be loaded"** after a series page loaded twice.
+- **A playlist named "… guide"** no longer gets "guide" twice in its guide's name.
+- **Another player** (Settings → Playback): the one you pick is remembered.
+
+## 0.9.1 — 2026-12-14
+
+### Fixed
+- **Blank space in the TV guide** (GitHub #98, and the owner's TV): a programme longer than the time on screen (a film
+  that began earlier) was cut short, leaving the rest of its row empty. It now runs to its real end, on TVs and phones.
+- **Same-Wi-Fi sync always failed** (GitHub #104; Reddit): "NetworkOnMainThreadException". Sync now talks to the other
+  device in the background.
+- **A crash on some ".m3u8" links** (report #178): a link that streams video instead of a list filled the memory; it is
+  now played as a stream, and a list is never read past 2 MB.
+- **The archive of channels whose link carries a token** (GitHub #103): with `catchup="append"` the archive's part was
+  added with a second "?", which the server refused; it now goes on with "&".
+- **Down on the "Unavailable" card** (GitHub #100) no longer slips to the options behind it.
+- **An extra guide link typed and then "Update guide now"** (GitHub #106) is now added instead of lost.
+- **The programmes beside the channel list** (GitHub #84) now show on boxes that call themselves tablets.
+- **Back from a film or series opened from Search** (Reddit) comes back to the results, not an empty search.
+- **Back in Movies & Series** (Reddit, dberthia) keeps the grid's sort and place.
+- **Hidden groups no longer show in Reorder** (Reddit), for TV groups and for Movies & Series.
+- **Programme pictures** (GitHub #97) show whole instead of cropped, and are never bigger than the video beside them
+  (GitHub #102, with the smaller preview).
+- **Radar's focused button** is no longer cut off at the top.
+
+### Added
+- **Smooth scrolling in the phone's TV guide** (GitHub #89): it follows the finger instead of jumping 2 minutes at a
+  time, with the times on the half hours. **Time shown in the guide** (Settings → TV guide, phones and tablets): less
+  time on screen makes each programme wider.
+- **A Live button on the progress bar** (Sofiane): after rewinding live TV or from the archive, on phones and tablets;
+  on a TV, Options → Back to live now also shows after rewinding.
+- **Reminders that switch channel** (GitHub #94): Settings → TV guide → "Switch to the channel when it starts". The
+  reminder counts down and, if nobody answers, plays the channel when the programme starts.
+- **Global favorites in your own order** (email, Juan Carlos): long press → Reorder channels arranges favourites of
+  several playlists in one list.
+- **A filter in Manage groups** (Reddit, dberthia): type part of a name; Hide all, Show all and Invert then act on the
+  groups it shows (for example every group of one language).
+- **TV guide font size** (Reddit, dberthia): the guide's text apart from the rest of the app (Settings → Appearance).
+- **Multi-view: two pictures side by side** (Reddit, dberthia), besides four equal and one big with three small.
+- **Stalker portals with a username and password** (GitHub #109): two optional fields in the portal form.
+- **The picture quality on the guide's preview** (discussion #107): 720p, 1080p, 4K.
+- **Reload in Option cards** (GitHub #84), so it can be ordered and hidden like the others.
+- **"Last channel"**: the option that goes back to the channel watched before is no longer called "Previous channel"
+  (Reddit, dberthia).
+- **No frame behind channel logos** once a logo has loaded (Sofiane).
+
+## 0.9.0 — 2026-12-11
+
+### Fixed
+- **A playlist stuck on "Connecting to your provider", and playlists that couldn't be deleted** (GitHub #90): a big TV
+  guide still downloading held up loading and deleting every playlist; guides, playlists and films now load side by
+  side, and Delete no longer waits for a load that hangs.
+- **HD channels that never opened** (TOX3, report #166): their HLS playlist describes other tracks than the stream has;
+  Tiviate now reads the stream itself instead of trying a link form the provider refuses.
+- **Channels with MPEG Layer 2 sound** (GitHub #88, Fire TV Stick 4K Max): when the box's own sound decoder fails,
+  Tiviate plays the channel again with its software decoder.
+- **Leaving the app while a channel loads** (GitHub #86): back in Tiviate, the channel plays again instead of "Tap a
+  channel".
+- **Same-Wi-Fi sync** (GitHub #92): it says why it failed (wrong code, or the other device didn't answer), and works
+  when the network gives the other device an IPv6 address.
+- **Backups on TVs without a Download folder** (GitHub #92, Dune): saved in Documents/Tiviate, which a file manager opens,
+  instead of Tiviate's own hidden folder.
+- **A playlist file on a USB drive** (report #162, Android 9): the drives are listed in the file browser once storage
+  access is allowed.
+- **The TV guide while scrolling** (GitHub #89): titles no longer re-wrap on every frame, and slivers too narrow for a
+  title show no lone "…".
+
+### Added
+- **Reload** (GitHub #87): in the player's options, over the video on phones, and for a remote button: a frozen stream
+  starts again without zapping away.
+- **Largest text** (discussion #20): Settings → Appearance → Font size → Largest, with taller TV guide rows.
+- **Start times in the phone's TV guide** (GitHub #89), under each title.
+- **Manage Favorites from Global favorites**: moves the favourites of the channel's playlist.
+- **Car steering-wheel Next/Previous through Android Auto** (GitHub #76, PR #91 by slzn): the media buttons session now
+  has a title, which Android Auto needs.
+
+## 0.8.9 — 2026-12-11
+
+### Added
+- **Playlists as sections in the groups** (Reddit, LAUNCHdano): with several playlists, the groups start with **All
+  playlists** (Global favorites and **Recent from all playlists**), then each playlist as a section: the one in use open
+  with its groups, the others closed (OK switches to one). OK on the open one closes it, and opens it again. In the TV
+  guide, the player's channel list and the phone's Groups sheet; Settings → Appearance can turn it off.
+- **The channel's programmes beside the channel list** (GitHub #83, #84; TV): Right goes to them, with what the channel
+  aired (when its archive has it) above what's on now and later. OK plays an aired one from the archive, the one on now,
+  or sets a reminder for a later one; Left or Back returns to the channel. Settings → Appearance can turn it off.
+- **Search looks in every playlist** (Reddit, n8th8n): channels, programmes, films and series of the other enabled
+  playlists come after the one in use, with the playlist's name.
+- **Movies & Series from the playlist that has them** (n8th8n): live TV from an M3U link and films from an Xtream
+  account beside it now work together.
+- **Series in the phone's bottom bar** (report #159), next to Movies.
+- **Lock groups in Movies & Series** (Reddit, WillingObscurity): Manage groups → Lock groups; their films and series
+  ask for the PIN.
+- **The TV guide stays in the player's options with the guide turned off** (Reddit, Vincenz-G), when the playlist has
+  one; Right and Back keep their guide-less ways.
+- **Films and series point to TMDB**: without a key, the details say what a free TMDB key adds (descriptions, pictures,
+  cast) and open Settings → API keys.
+
+- **Phones: Manage groups from the Groups list** (Reddit, opolanin26), to put them in order quickly.
+- **Backup server addresses** for Xtream accounts (Add/Edit playlist): when the server doesn't answer, Tiviate tries the
+  provider's other addresses, for the playlist's update and for a channel that can't connect; the one that answers
+  becomes the server.
+- **Record series**: hold OK on a programme (Menu in the guide) → Record series, every airing or skipping repeats; the
+  show's coming airings on that channel are booked as the guide lists them.
+- **Download a whole season**, now or tonight at 2:00, one episode after another (Settings → Recording → downloads on).
+- **Mark season watched**, and **Episodes** in the film/episode player to jump to any episode.
+- **Goal alerts for my teams** (Settings → Sports, with scores on): while Tiviate is open, a goal of a team you follow
+  (football, hockey) shows for a few seconds.
+- **A PIN on a grown-up profile** (Settings → Profiles → a profile → Ask for the PIN).
+- **"New" on first showings** in the guide, when the guide marks them (XMLTV `<new/>`).
+- **Test builds** (Settings → About): early versions with the newest fixes, before the release.
+- **Multi-view**: the layout (one big and three small, or four equal) from a tile's OK menu.
+- **Tidier Settings** (discussion #83): Playback's options under Picture and sound, Live TV and the archive, Films and
+  series and More; the rarely needed ones folded under Advanced. In Appearance, App icon and Clock fold away.
+
+### Fixed
+- **The picture stretched for a moment when changing channels** on phones wider than 16:9 (Reddit, alex-young5808).
+- **The update prompt's Install sat under the phone's Android buttons** (Reddit, gilvicentefc), and so could the PIN pad
+  and other popups drawn over every screen.
+
+## 0.8.8 — 2026-12-11
+
+### Fixed
+- **Crashes in 0.8.7** (reports): restoring a backup from a file on a Fire TV (it has no file picker; Tiviate now says
+  so), the volume swipe on an Android 17 Samsung, and a list scrolling to the open group on a Huawei phone.
+- **"Back to live" left the remote doing nothing** (#82): the focus now goes to Play/Pause.
+- **HD channels without sound** (TOX3 box): when an HLS playlist names only its video, Tiviate reads the stream itself
+  once and finds the sound.
+- **A playlist file on a USB drive** (report #154): Add playlist → Local file has **Browse folders (USB drives)**, and
+  the folder browser reaches the drives.
+- **The device's storage after a TV guide update** (discussion #50): the database's log is cut back after each update.
+
+### Added
+- **Left on a channel with an archive opens what it aired** (reports #154 #155, as in TiviMate): with Settings → Remote
+  control → "Left goes back to aired programmes" on, also in the channel list; hold Left for the groups.
+- **Holding Left/Right in an archive goes faster** (#81): the set skip, then a minute, then five minutes at a time.
+- **Brightness and volume swipes in films and episodes** (phones), as on live TV.
+- **Phones: Groups** (report #151): a button before Favorites opens every group as a list, one under the other, with a
+  search at the top, for playlists with hundreds of groups; the row of chips stays.
+
+## 0.8.7 — 2026-12-10
+
+### Added
+- **Sync between devices** (Settings → Sync; Reddit): your playlists, favorites, groups, watch progress and settings
+  stay the same on your devices, without an account with us. Four ways: **the same Wi-Fi** (no server: pick the other
+  device and type the code it shows), **your own Google Drive** (a hidden folder only Tiviate sees; it needs your own
+  free key, see docs/API_KEYS.md), **WebDAV** (Nextcloud, ownCloud, a NAS) or **a folder** another app keeps the same
+  (Syncthing, Dropbox, a USB drive). It syncs by itself when the app opens and when you leave it, or with Sync now.
+  What changed on one device goes to the other; a change on each device to different things (a favorite here, a
+  setting there) keeps both; two set-up devices syncing for the first time ask which setup to keep. Where each device
+  is (its last channel and group, its profile, its folders) stays its own.
+- **A clock after a channel's name** in the channel list and the TV guide when it has an archive (report #149).
+- **Channel counts beside the groups can be turned off** (Settings → Appearance; Reddit).
+
+### Fixed
+- **Car screens and other touch screens in the TV layout** (#79): tapping the group's name above the channel list (now
+  with a back arrow) opens the groups, as Left does on a remote.
+- **Phones: Record in a programme's details** recorded nothing when the sheet closed straight away; it now records, and
+  the button then offers Cancel recording.
+- **Stalker portals**: the logs show the shape of the stream link a portal gives (its server and form, nothing
+  personal), to find out why some portals' streams don't start (report #150).
+
+## 0.8.6 — 2026-12-10
+
+### Added
+- **Switch playlists from the home screen** (#70): with two or more playlists, the TV's side menu (Left, Left in the TV
+  guide) starts with the playlist's name, and OK lists them to pick another; on phones the row of groups starts with it.
+- **Radar** (#77): what started in the last half hour and what starts in the next two hours, across your channels, from
+  your TV guide; pick a kind (Sports, Movies, Series, News, Kids, Documentaries) or see all. OK plays what's on, or sets a
+  reminder for what's coming. In the side menu (TV) and on the Search page (phones), when the playlist has a guide.
+- **Movies & Series groups in your own order** (Reddit): Manage groups → Reorder groups (Reset order puts the provider's
+  back); backups keep it.
+- **Sports: your provider's event channels** (Reddit): channels of "LIVE EVENTS" or "PPV" groups named after their game
+  show under **Events** (idle ones such as "PPV 07" or "NO EVENT" are left out), and **Live events only** leaves out the
+  games that start later.
+
+## 0.8.5 — 2026-12-10
+
+### Fixed
+- **Picture froze while the sound went on** on Android 14 TVs that switch their refresh rate by themselves (QMS, e.g.
+  Google TV Streamer; Reddit): Tiviate asks the TV for the video's frame rate only with Settings → Playback → Match
+  refresh rate on.
+- **An empty group trapped the remote** (Reddit): in an empty group (Catch-up without archives, Favorites before the
+  first one), Left and OK lead back to the groups. Catch-up only shows when a channel has an archive, and a saved empty
+  Catch-up group opens on All channels.
+- **Phones, "This channel"**: tapping the programme on now of the channel playing shows its details (#72).
+- **Phones held upright**: the status bar (clock, battery) stays visible; fullscreen video still hides it (#73; Settings
+  → Playback to turn it off).
+- **Phones: brightness and volume swipes** follow the finger smoothly, show their own level and are on by default (in
+  Settings → Playback; reports #137 #139 #143).
+- **TV guide**: rows are sized so the last one isn't cut in half (discussion #78).
+- **"Show playlist and group name"** also shows on phones: in the options and above the channels.
+- **Stalker portals whose stream server cut every connection** (reports #135 #136; they played in TiviMate): a portal's
+  stream now goes out with the MAG box's details (its model, the MAC and the portal), as a MAG box sends them.
+- **Sports**: the empty space beside the preview shows the highlighted game: channel, time and description (Reddit).
+
+### Added
+- **Loop lists** (Settings → Remote control, on): Down on the last channel or TV guide row goes back to the first, and
+  the channel list and the option cards also go round the other way (Reddit, a viewer's email).
+- **OK shows the info bar** (Settings → Remote control): OK shows what's on and the bar hides by itself (a viewer's email).
+- **Media buttons change channel** (Settings → Remote control, off by default): Next and Previous on headphones, Bluetooth
+  remotes and car steering wheels switch channels (#76).
+- **Screen off** option card: the picture goes black and the sound goes on, for music channels; any button brings it back
+  (Reddit).
+- **Stalker portals: serial number and device ID** for portals that check them (Reddit).
+- **The channel list shows what's on later** on the highlighted channel, under now and next (a viewer's email).
+- **Delete a backup** from Settings → Other (Reddit), and **Clear history** in the Recent group's menu.
+- **American English**: "program", "favorite" and "color" on devices set to English (US) (Reddit).
+
+## 0.8.4 — 2026-12-08
+
+### Fixed
+- **A channel with an rtsp:// link closed Tiviate** (crash report): such channels now play. A link of a kind Tiviate
+  can't play shows "This device can't play this channel" instead of closing the app.
+- **Search**: Down goes through every channel found, moving on to the next column by itself (Right still jumps a column;
+  #52).
+- **"Play the last channel when Tiviate opens"** played the playlist's first channel when the last one was a favourite
+  from another playlist; it plays that channel again (#70).
+- **Multi-view**: Back in a tile's channel list goes up to the playlist's groups (with their channel counts), then to your
+  playlists, so a channel from another playlist is quick to find (Reddit).
+
+### Added
+- **Speed for archive programmes**: a Speed card in the options while watching from the archive, and 1.1×, 1.15× and
+  1.2× steps for films, episodes and the archive (a viewer's email).
+- **Backups carry more**: where you stopped in films and episodes, watched marks, and each title's sound and subtitle
+  choice, as well as everything they had before.
+- Reports say more when a channel won't start (the server it tried to reach), to fix Stalker portals that don't play.
+
 ## 0.8.3 — 2026-12-07
 
 ### Added

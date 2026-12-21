@@ -27,6 +27,30 @@ class I18nTest {
         assertEquals("de", I18n.tagFor(Locale.GERMANY))
     }
 
+    /** Reddit (LAUNCHdano): American English says "program"; other English devices keep "programme". */
+    @Test
+    fun americanEnglishSaysProgram() {
+        assertEquals("en-US", I18n.tagFor(Locale.US))
+        assertEquals("en", I18n.tagFor(Locale.UK))
+        I18n.use(context, "en-US")
+        assertEquals("No program information", t("No programme information"))
+        assertEquals("Favorites", t("Favorites"))
+        I18n.use(context, "en")
+        assertEquals("No programme information", t("No programme information"))
+    }
+
+    @Test
+    fun upmixHasALabelAndAnExplanationInEveryNonEnglishLanguage() {
+        val label = "Upmix stereo to 5.1"
+        val help = "Requires 5.1 PCM output. Passthrough skips the effect. Tunneling is suspended while upmix is on."
+        for ((tag, _) in I18n.LANGUAGES) {
+            if (tag == "en" || tag == "en-US") continue
+            I18n.use(context, tag)
+            assertTrue(tag, t(label) != label && t(label).contains("5.1"))
+            assertTrue(tag, t(help) != help && t(help).contains("PCM"))
+        }
+    }
+
     @Test
     fun europeanPortugueseIsOfferedAndLoads() {
         assertTrue(I18n.LANGUAGES.any { it.first == "pt-PT" })

@@ -82,7 +82,7 @@ enum class PlaybackIssue(val title: String, val body: String, val retry: RetryPo
  * Detects streams that are stuck: buffering for longer than [bufferingLimitMs], or "playing" while the
  * position hasn't moved for [frozenLimitMs] (a frozen picture). Fed once per second by the engine.
  */
-class StallWatchdog(private val bufferingLimitMs: Long = 20_000, private val frozenLimitMs: Long = 10_000) {
+class StallWatchdog(var bufferingLimitMs: Long = 20_000, private val frozenLimitMs: Long = 10_000) {
     private var bufferingSince: Long? = null
     private var lastPosition: Long = Long.MIN_VALUE
     private var lastAdvanceAt: Long? = null
@@ -121,6 +121,29 @@ class StallWatchdog(private val bufferingLimitMs: Long = 20_000, private val fro
     }
 }
 
+/**
+ * The picture stopped while the sound plays on (Reddit and report #240, Google TV Streamer: the box's video decoder froze
+ * live TV on every channel, the software one played it). The stall watchdog can't see it: the clock still moves.
+ */
+class FrozenPictureWatch(private val limitMs: Long = 6_000) {
+    private var frames = -1L
+    private var since = 0L
+    private var position = 0L
+
+    fun reset() { frames = -1L }
+
+    /** True when no new frame was shown for [limitMs] while playback moved on by about as much. */
+    fun onSample(nowMs: Long, playing: Boolean, framesShown: Long, positionMs: Long): Boolean {
+        if (!playing || framesShown != frames) {
+            frames = framesShown
+            since = nowMs
+            position = positionMs
+            return false
+        }
+        return nowMs - since >= limitMs && positionMs - position >= limitMs - 1_000
+    }
+}
+
 object StreamType {
     /** Picks the media type from the URL path; null lets ExoPlayer detect progressive formats (e.g. MPEG-TS). */
     fun mimeFromUrl(url: String): String? {
@@ -131,6 +154,19 @@ object StreamType {
             else -> null
         }
     }
+
+    /**
+     * True for a live channel's link whose length the player should not believe (report #234): many servers give a live
+     * stream a made-up length. Local files and links ending in a film container keep theirs, as seeking in them needs it.
+     */
+    fun lengthIsMadeUp(url: String): Boolean {
+        if (url.substringBefore(':').lowercase() in LOCAL_SCHEMES) return false
+        val name = url.substringBefore('?').substringBefore('#').substringAfterLast('/')
+        return name.substringAfterLast('.', "").lowercase() !in FILE_CONTAINERS
+    }
+
+    private val LOCAL_SCHEMES = setOf("file", "content", "asset", "android.resource")
+    private val FILE_CONTAINERS = setOf("mp4", "m4v", "mkv", "webm", "mov", "avi", "wmv", "3gp")
 
     /** True when the first bytes of a response are an HLS playlist (used when a URL has no extension). */
     fun looksLikeHls(firstBytes: ByteArray): Boolean =
@@ -174,8 +210,11 @@ class Reconnector(
         watchdog.reset()
     }
 
-    fun onSample(nowMs: Long, isPlaying: Boolean, isBuffering: Boolean, positionMs: Long) {
-        if (!waiting && watchdog.onSample(nowMs, isPlaying, isBuffering, positionMs)) onIssue(PlaybackIssue.NO_CONNECTION, STALL_DETAIL)
+    /** True when the stream was found stuck (it reconnects, or gives up when the retries are spent). */
+    fun onSample(nowMs: Long, isPlaying: Boolean, isBuffering: Boolean, positionMs: Long): Boolean {
+        if (waiting || !watchdog.onSample(nowMs, isPlaying, isBuffering, positionMs)) return false
+        onIssue(PlaybackIssue.NO_CONNECTION, STALL_DETAIL)
+        return true
     }
 
     /**

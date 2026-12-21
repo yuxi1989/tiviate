@@ -57,6 +57,28 @@ class PlaybackIssueTest {
     }
 }
 
+/** Report #240: a decoder that stops showing frames while the sound (the clock) carries on. */
+class FrozenPictureWatchTest {
+
+    @Test
+    fun framesThatStopWhileTheClockRunsAreFrozen() {
+        val w = FrozenPictureWatch(limitMs = 6_000)
+        assertFalse(w.onSample(0, playing = true, framesShown = 10, positionMs = 0))
+        assertFalse(w.onSample(5_000, playing = true, framesShown = 10, positionMs = 5_000))
+        assertTrue(w.onSample(6_000, playing = true, framesShown = 10, positionMs = 6_000))
+    }
+
+    @Test
+    fun newFramesPauseOrAStoppedClockAreNot() {
+        val w = FrozenPictureWatch(limitMs = 6_000)
+        w.onSample(0, playing = true, framesShown = 10, positionMs = 0)
+        assertFalse(w.onSample(7_000, playing = true, framesShown = 11, positionMs = 7_000)) // a new frame
+        assertFalse(w.onSample(14_000, playing = false, framesShown = 11, positionMs = 7_000)) // paused
+        w.onSample(20_000, playing = true, framesShown = 11, positionMs = 7_000)
+        assertFalse(w.onSample(27_000, playing = true, framesShown = 11, positionMs = 7_500)) // the whole stream stalled: the watchdog's case
+    }
+}
+
 class StallWatchdogTest {
 
     @Test
@@ -65,6 +87,15 @@ class StallWatchdogTest {
         assertFalse(w.onSample(0, isPlaying = false, isBuffering = true, positionMs = 0))
         assertFalse(w.onSample(19_999, isPlaying = false, isBuffering = true, positionMs = 0))
         assertTrue(w.onSample(20_000, isPlaying = false, isBuffering = true, positionMs = 0))
+    }
+
+    /** Reddit (azione1992): "Restart a channel stuck loading after" 5 s restarts it after 5 s. */
+    @Test
+    fun theStuckTimeFollowsTheSetting() {
+        val w = StallWatchdog().apply { bufferingLimitMs = 5_000 }
+        assertFalse(w.onSample(0, isPlaying = false, isBuffering = true, positionMs = 0))
+        assertFalse(w.onSample(4_999, isPlaying = false, isBuffering = true, positionMs = 0))
+        assertTrue(w.onSample(5_000, isPlaying = false, isBuffering = true, positionMs = 0))
     }
 
     @Test
@@ -113,6 +144,19 @@ class StreamTypeTest {
         assertEquals(MimeTypes.APPLICATION_MPD, StreamType.mimeFromUrl("https://h/manifest.mpd"))
         assertNull(StreamType.mimeFromUrl("http://h/live/u/p/1.ts"))
         assertNull(StreamType.mimeFromUrl("http://h/stream"))
+    }
+
+    /** Report #234: live links are opened with no length; files keep theirs for seeking. */
+    @Test
+    fun liveLinksHaveNoLengthToBelieve() {
+        assertTrue(StreamType.lengthIsMadeUp("http://h:8080/u/p/1203"))
+        assertTrue(StreamType.lengthIsMadeUp("http://h/live/u/p/1203.ts?token=a.mp4"))
+        assertTrue(StreamType.lengthIsMadeUp("https://h/index.m3u8"))
+        assertTrue(StreamType.lengthIsMadeUp("stalker://5/live?cmd=ffrt%20http://x/ch/1"))
+        assertFalse(StreamType.lengthIsMadeUp("http://h/movie/u/p/77.MKV"))
+        assertFalse(StreamType.lengthIsMadeUp("https://h/films/a.mp4?sig=1"))
+        assertFalse(StreamType.lengthIsMadeUp("file:///data/user/0/app.tiviate/files/rec/1.ts"))
+        assertFalse(StreamType.lengthIsMadeUp("content://media/external/video/5"))
     }
 
     @Test

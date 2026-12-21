@@ -50,7 +50,7 @@ sealed interface Overlay {
     data class Picker(val kind: PickerKind) : Overlay
 }
 
-enum class PickerKind { AUDIO, SUBTITLES, DISPLAY, ZOOM, QUALITY, SLEEP, AUDIO_SYNC, SOURCES }
+enum class PickerKind { AUDIO, SUBTITLES, DISPLAY, ZOOM, QUALITY, SLEEP, AUDIO_SYNC, SOURCES, SPEED }
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayerViewModel(private val graph: AppGraph) : ViewModel() {
@@ -121,6 +121,9 @@ class PlayerViewModel(private val graph: AppGraph) : ViewModel() {
     /** Plays the source the viewer picked by hand; it stays until the next tune. */
     fun playSource(source: PlaylistChannel) = controller.playSource(source)
 
+    /** The picture height each source played at this session (Sources shows SD/HD/FHD, discussion #167). */
+    val seenHeights = mutableStateMapOf<String, Int>()
+
     /** Now/next per guide reference; filled lazily for the rows that are on screen. */
     val nowNext = mutableStateMapOf<String, NowNext>()
 
@@ -153,6 +156,8 @@ class PlayerViewModel(private val graph: AppGraph) : ViewModel() {
      */
     /** [autoplay] null: as "Open last channel fullscreen on start" says (the phone's Live screen). */
     fun ensurePlaying(autoplay: Boolean? = true) {
+        // Read now: MainActivity.onResume clears it as soon as Tiviate is back on screen.
+        val backFromOtherPlayer = app.tiviate.player.ExternalPlayer.handedOff
         viewModelScope.launch {
             val settings = graph.settings.settings.first()
             val pid = settings.activePlaylistId ?: return@launch
@@ -160,13 +165,18 @@ class PlayerViewModel(private val graph: AppGraph) : ViewModel() {
             _playlist.value = playlist
             // The group last chosen anywhere (guide or channel list), so CH+/CH- zap through what the viewer
             // picked, also after switching playlist in the guide.
-            _category.value = if (settings.favoritesOnly) Category.Favorites else Category.restore(settings.lastGroup)
+            _category.value = if (settings.favoritesOnly) Category.Favorites else repo.restoreGroup(pid, settings.lastGroup)
             savedGroup = settings.lastGroup
+            // Back from VLC, MX… with "Always open channels in another player": the channel plays there, so Tiviate's own player
+            // doesn't start one (Reddit, Sir-3842: after a hiccup in VLC it "switched back to the built-in player").
+            if (backFromOtherPlayer && settings.alwaysExternalPlayer) { controller.forgetHidden(); return@launch }
+            if (controller.resumeAfterHidden()) return@launch
             if (!(autoplay ?: (settings.startFullscreen || settings.resumeOnPhone)) || (controller.current.value != null && controller.engine.state.value.channelKey != null)) return@launch
-            val channel = settings.lastChannelKey?.let { repo.byKey(pid, it) }
+            // GitHub #70: a favourite from another playlist (Global favorites) is looked up in its own playlist.
+            val channel = settings.lastChannelKey?.let { key -> settings.lastChannelPlaylistId?.let { repo.byKey(it, key) } ?: repo.byKey(pid, key) }
                 ?: repo.first(pid, Category.All)
                 ?: return@launch
-            controller.tune(channel, playlist.userAgent)
+            controller.tune(channel, if (channel.playlistId == pid) playlist.userAgent else graph.playlists.get(channel.playlistId)?.userAgent)
             showBanner()
         }
     }

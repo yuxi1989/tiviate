@@ -3,6 +3,7 @@ package app.tiviate
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -121,6 +122,38 @@ class GuideTest {
         rule.waitUntil(3_000) { rule.onNodeWithTag("guide_preview").fetchSemanticsNode().size.height < large * 0.75f }
     }
 
+    /** Discussion #107: the preview shows the playing channel's picture quality. */
+    @Test
+    fun thePreviewShowsThePictureQuality() {
+        openGuide()
+        rule.waitUntil(10_000) { rule.onAllNodesWithTagExists("guide_preview_quality") }
+        val height = graph.player.engine.state.value.videoHeight
+        org.junit.Assert.assertTrue(rule.textExists(app.tiviate.ui.player.resolutionLabel(height)))
+    }
+
+    /** Reddit (dberthia): the guide has its own text size; its rows grow with it while the app's size stays. */
+    @Test
+    fun theGuidesOwnFontSizeMakesItsRowsTaller() {
+        openGuide()
+        val usual = rule.onNodeWithTag("guide_selected_row").fetchSemanticsNode().size.height
+        runBlocking { graph.settings.update { it.copy(guideFontSize = app.tiviate.data.FontSize.LARGEST) } }
+        rule.waitUntil(5_000) { rule.onNodeWithTag("guide_selected_row").fetchSemanticsNode().size.height > usual * 1.3f }
+        org.junit.Assert.assertEquals(app.tiviate.data.FontSize.MEDIUM, runBlocking { graph.settings.settings.first().fontSize })
+    }
+
+    /** GitHub #102: with the smaller preview, the programme's picture beside it was bigger than the video itself. */
+    @Test
+    fun theProgrammePictureIsNeverBiggerThanTheSmallerPreview() {
+        runBlocking { graph.settings.update { it.copy(guideSmallPreview = true) } }
+        Remote.right()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("guide_preview") }
+        rule.waitUntil(10_000) { rule.onAllNodesWithTagExists("guide_programme_icon") }
+        rule.waitForIdle()
+        val video = rule.onNodeWithTag("guide_preview").fetchSemanticsNode().size
+        val picture = rule.onNodeWithTag("guide_programme_icon").fetchSemanticsNode().size
+        org.junit.Assert.assertTrue("picture $picture, video $video", picture.width <= video.width + 1)
+    }
+
     @Test
     fun okOnAnEarlierProgrammePlaysTheChannelAndReturnsToNow() {
         openGuide()
@@ -159,6 +192,30 @@ class GuideTest {
         repeat(12) { if (runCatching { rule.onNodeWithTag("option_live").assertIsFocused() }.isFailure) { Remote.right(); rule.waitForIdle() } }
         Remote.ok()
         rule.waitUntil(5_000) { graph.player.catchup.value == null && graph.player.engine.currentUrl == graph.player.current.value?.streamUrl }
+    }
+
+    /** A viewer's email (Turkish, 2 Dec): YouTube-like speeds (1.1, 1.15, 1.2) while watching a programme from the archive. */
+    @Test
+    fun anArchiveProgrammePlaysAtTheSpeedPicked() {
+        openGuide()
+        fun focusedOn(title: String) = rule.onAllNodes(
+            androidx.compose.ui.test.hasTestTag("guide_focused") and androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText(title)),
+            useUnmergedTree = true,
+        ).fetchSemanticsNodes().isNotEmpty()
+        Remote.press(android.view.KeyEvent.KEYCODE_MEDIA_REWIND)
+        rule.waitForIdle()
+        repeat(4) { if (!focusedOn("Aurora News Show 1") && !focusedOn("Aurora News Show 2")) { Remote.right(); rule.waitForIdle() } }
+        Remote.ok()
+        rule.waitUntil(5_000) { graph.player.catchup.value != null && !rule.onAllNodesWithTagExists("guide_screen") }
+        rule.waitUntil(15_000) { graph.player.engine.state.value.isPlaying }
+
+        Remote.down()
+        rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("option_speed") }
+        rule.onNodeWithTag("option_speed").performClick()
+        rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("speed_dialog") && rule.textExists("1.15×") }
+        rule.onNode(androidx.compose.ui.test.hasText("1.15×")).performClick()
+        fun speed(): Float { var s = 0f; androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync { s = graph.player.engine.speed }; return s }
+        rule.waitUntil(3_000) { speed() == 1.15f }
     }
 
     /** GitHub issue #5: Up from the top row reaches the tabs; "This channel" lists its programmes, OK plays one that aired. */

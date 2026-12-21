@@ -169,7 +169,7 @@ class UiLogicTest {
         val playlists = listOf(active, on, off)
 
         val normal = app.tiviate.ui.guide.groupEntries(groups, playlists, activeId = 1)
-        assertEquals(5, normal.count { it is app.tiviate.ui.guide.GroupEntry.Pick })
+        assertEquals(6, normal.count { it is app.tiviate.ui.guide.GroupEntry.Pick })
         assertEquals(listOf("Two"), normal.filterIsInstance<app.tiviate.ui.guide.GroupEntry.SwitchPlaylist>().map { it.playlist.name })
         // Two playlists are on, so "Favorites from all playlists" is offered; with one on, it isn't.
         assertTrue(normal.any { it is app.tiviate.ui.guide.GroupEntry.Pick && it.category == app.tiviate.data.Category.AllFavorites })
@@ -182,6 +182,88 @@ class UiLogicTest {
         val rail = app.tiviate.ui.player.railEntries(groups, playlists, activeId = 1, favoritesOnly = true)
         assertEquals(listOf(app.tiviate.data.Category.Favorites, app.tiviate.data.Category.AllFavorites), rail.filterIsInstance<app.tiviate.ui.player.RailEntry.Pick>().map { it.category })
         assertEquals(listOf("Two"), rail.filterIsInstance<app.tiviate.ui.player.RailEntry.SwitchPlaylist>().map { it.playlist.name })
+    }
+
+    /** GitHub #139: "All channels in all playlists" is offered when turned on and two playlists or more are on. */
+    @Test
+    fun allChannelsInAllPlaylistsIsOfferedWhenTurnedOn() {
+        val groups = listOf(app.tiviate.data.db.CategoryRow("News", 3))
+        val one = app.tiviate.data.db.PlaylistEntity(id = 1, name = "One", type = app.tiviate.data.db.PlaylistType.M3U_URL)
+        val two = app.tiviate.data.db.PlaylistEntity(id = 2, name = "Two", type = app.tiviate.data.db.PlaylistType.M3U_URL)
+        fun offered(entries: List<Any>) = entries.any {
+            (it is app.tiviate.ui.guide.GroupEntry.Pick && it.category == app.tiviate.data.Category.AllChannels) ||
+                (it is app.tiviate.ui.player.RailEntry.Pick && it.category == app.tiviate.data.Category.AllChannels)
+        }
+        assertFalse("off by default", offered(app.tiviate.ui.guide.groupEntries(groups, listOf(one, two), activeId = 1)))
+        assertTrue(offered(app.tiviate.ui.guide.groupEntries(groups, listOf(one, two), activeId = 1, allPlaylistsChannels = true)))
+        assertTrue(offered(app.tiviate.ui.player.railEntries(groups, listOf(one, two), activeId = 1, allPlaylistsChannels = true)))
+        assertFalse("one playlist: nothing to join", offered(app.tiviate.ui.guide.groupEntries(groups, listOf(one), activeId = 1, allPlaylistsChannels = true)))
+        assertTrue("under All playlists in sections", app.tiviate.ui.guide.isAllPlaylists(app.tiviate.data.Category.AllChannels))
+    }
+
+    /** Owner 11 Dec (LAUNCHdano, Reddit): "All playlists" first, then each playlist as a section, only the one in use open. */
+    @Test
+    fun severalPlaylistsShowAsSectionsWithOnlyTheActiveOneOpen() {
+        val groups = listOf(app.tiviate.data.db.CategoryRow("News", 3))
+        val zero = app.tiviate.data.db.PlaylistEntity(id = 4, name = "Zero", type = app.tiviate.data.db.PlaylistType.M3U_URL)
+        val active = app.tiviate.data.db.PlaylistEntity(id = 1, name = "One", type = app.tiviate.data.db.PlaylistType.M3U_URL)
+        val two = app.tiviate.data.db.PlaylistEntity(id = 2, name = "Two", type = app.tiviate.data.db.PlaylistType.M3U_URL)
+        val off = app.tiviate.data.db.PlaylistEntity(id = 3, name = "Three", type = app.tiviate.data.db.PlaylistType.M3U_URL, enabled = false)
+        val playlists = listOf(zero, active, two, off)
+        fun describe(e: app.tiviate.ui.guide.GroupEntry) = when (e) {
+            is app.tiviate.ui.guide.GroupEntry.Header -> "[" + (e.playlist?.name ?: "All") + "]"
+            is app.tiviate.ui.guide.GroupEntry.Pick -> e.category.toString()
+            is app.tiviate.ui.guide.GroupEntry.SwitchPlaylist -> ">" + e.playlist.name
+        }
+        val flat = app.tiviate.ui.guide.groupEntries(groups, playlists, activeId = 1)
+        val tree = app.tiviate.ui.guide.groupTree(flat, playlists, activeId = 1)
+        assertEquals(
+            listOf("[All]", "AllFavorites", "AllRecent", ">Zero", "[One]", "Favorites", "All", "Recent", "Group(name=News)", ">Two"),
+            tree.map(::describe),
+        )
+        // OK on the open playlist closes it: its groups go, the other playlists stay.
+        assertEquals(listOf("[All]", "AllFavorites", "AllRecent", ">Zero", "[One]", ">Two"), app.tiviate.ui.guide.closeSection(tree).map(::describe))
+        // One playlist: no sections.
+        val single = app.tiviate.ui.guide.groupEntries(groups, listOf(active, off), activeId = 1)
+        assertEquals(single, app.tiviate.ui.guide.groupTree(single, listOf(active, off), activeId = 1))
+
+        // The player's list: Search first, Settings last, the same sections between.
+        val rail = app.tiviate.ui.player.railTree(app.tiviate.ui.player.railEntries(groups, playlists, activeId = 1), playlists, activeId = 1)
+        assertEquals(app.tiviate.ui.player.RailEntry.Search, rail.first())
+        assertEquals(app.tiviate.ui.player.RailEntry.Settings, rail.last())
+        assertEquals(listOf(null, 1L), rail.filterIsInstance<app.tiviate.ui.player.RailEntry.Header>().map { it.playlist?.id })
+        assertEquals(listOf(4L, 2L), rail.filterIsInstance<app.tiviate.ui.player.RailEntry.SwitchPlaylist>().map { it.playlist.id })
+        val closedRail = app.tiviate.ui.player.closeRailSection(rail)
+        assertFalse("its groups close", closedRail.any { it is app.tiviate.ui.player.RailEntry.Pick && it.category == app.tiviate.data.Category.Group("News") })
+        assertTrue("All playlists' stay", closedRail.any { it is app.tiviate.ui.player.RailEntry.Pick && it.category == app.tiviate.data.Category.AllRecent })
+        assertEquals(app.tiviate.ui.player.RailEntry.Settings, closedRail.last())
+    }
+
+    @Test
+    fun thePhoneGuideShowsTheChosenTimeAndTwiceThatOnWideScreens() {
+        // GitHub #89 (trmdi): fewer minutes on screen make every programme's tile wider.
+        assertEquals(60 * 60_000L, app.tiviate.ui.phone.phoneGuideWindowMs(minutes = 60, wide = false))
+        assertEquals("as before by default", 90 * 60_000L, app.tiviate.ui.phone.phoneGuideWindowMs(minutes = 90, wide = false))
+        assertEquals("as before by default", 180 * 60_000L, app.tiviate.ui.phone.phoneGuideWindowMs(minutes = 90, wide = true))
+        assertEquals(listOf(90, 120, 180, 60), listOf(60, 90, 120, 180).map { app.tiviate.ui.phone.nextPhoneGuideMinutes(it) })
+    }
+
+    @Test
+    fun theGuideHasItsOwnFontSizeOrTheApps() {
+        // Reddit (dberthia): the guide's text size apart from the rest of the app.
+        assertEquals(1.6f, app.tiviate.ui.guide.guideScale(app.tiviate.data.AppSettings(fontSize = app.tiviate.data.FontSize.MEDIUM, guideFontSize = app.tiviate.data.FontSize.LARGEST)), 0f)
+        assertEquals("unset: the app's", 1.15f, app.tiviate.ui.guide.guideScale(app.tiviate.data.AppSettings(fontSize = app.tiviate.data.FontSize.LARGE)), 0f)
+        val cycle = generateSequence(app.tiviate.ui.guide.nextGuideFontSize(null)) { app.tiviate.ui.guide.nextGuideFontSize(it) }.take(6).toList()
+        assertEquals(app.tiviate.data.FontSize.entries.toList(), cycle)
+        assertEquals("after the largest: the app's again", null, app.tiviate.ui.guide.nextGuideFontSize(app.tiviate.data.FontSize.LARGEST))
+    }
+
+    @Test
+    fun withAutoSwitchTheReminderWaitsForTheStartThenSwitches() {
+        // GitHub #94: (how long the prompt stays, whether it then switches to the channel)
+        assertEquals(90_000L to true, app.tiviate.ui.components.reminderEnd(autoSwitch = true, leftMs = 90_000))
+        assertEquals("already started", 0L to true, app.tiviate.ui.components.reminderEnd(autoSwitch = true, leftMs = -5_000))
+        assertEquals("as before: a minute, then it goes", 60_000L to false, app.tiviate.ui.components.reminderEnd(autoSwitch = false, leftMs = 90_000))
     }
 
     @Test

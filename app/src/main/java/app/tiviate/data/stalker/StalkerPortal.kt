@@ -2,6 +2,8 @@ package app.tiviate.data.stalker
 
 import app.tiviate.core.stalker.StalkerChannel
 import app.tiviate.core.stalker.StalkerJson
+import app.tiviate.core.stalker.StalkerSeason
+import app.tiviate.core.stalker.StalkerVod
 import app.tiviate.core.stalker.StalkerUrls
 import app.tiviate.data.sync.SyncException
 import java.io.IOException
@@ -24,34 +26,131 @@ class StalkerPortal(private val http: OkHttpClient, private val zone: () -> Stri
 
     private val sessions = ConcurrentHashMap<String, Session>()
 
-    /** The portal's groups and channels; throws [SyncException] with a reason the viewer can act on. */
-    fun lineup(portal: String, mac: String, userAgent: String?): Lineup {
-        val channels = call(portal, mac, userAgent, "type=itv&action=get_all_channels") { StalkerJson.channels(it).ifEmpty { null } }
+    /** The portal's groups and channels; throws [SyncException] with a reason the viewer can act on. [box]: see [StalkerBox]. */
+    fun lineup(portal: String, mac: String, userAgent: String?, box: String? = null): Lineup {
+        val channels = call(portal, mac, userAgent, box, "type=itv&action=get_all_channels") { StalkerJson.channels(it).ifEmpty { null } }
             ?: throw SyncException("The portal sent no channels for this MAC address. Check the MAC your provider registered.")
-        val groups = runCatching { call(portal, mac, userAgent, "type=itv&action=get_genres") { StalkerJson.genres(it).ifEmpty { null } } }.getOrNull()
+        val groups = runCatching { call(portal, mac, userAgent, box, "type=itv&action=get_genres") { StalkerJson.genres(it).ifEmpty { null } } }.getOrNull()
         return Lineup(groups.orEmpty(), channels)
     }
 
     /** A playable link for the portal command [cmd]: create_link's, else the command's own (when it isn't a placeholder). */
-    fun link(portal: String, mac: String, cmd: String, userAgent: String?): String? {
+    fun link(portal: String, mac: String, cmd: String, userAgent: String?, box: String? = null): String? {
         val made = runCatching {
-            call(portal, mac, userAgent, "type=itv&action=create_link&cmd=${enc(cmd)}&series=&forced_storage=undefined&disable_ad=0&download=0") {
+            call(portal, mac, userAgent, box, "type=itv&action=create_link&cmd=${enc(cmd)}&series=&forced_storage=undefined&disable_ad=0&download=0") {
                 StalkerJson.link(it)
             }
         }.getOrNull()
+        val own = StalkerUrls.streamUrl(cmd)?.takeUnless { "//localhost" in it }
+        // Report #120 (a portal's streams wouldn't connect): the report says where the link came from and which server it names.
+        app.tiviate.data.EventLog.note(
+            "Stalker",
+            when {
+                made != null -> "create_link gave a link on ${server(made)}: ${StalkerUrls.shape(made)} (command: ${StalkerUrls.shape(cmd)})"
+                own != null -> "no create_link answer; the channel's own link on ${server(own)}"
+                else -> "no link: create_link answered nothing and the channel's link is a placeholder"
+            },
+        )
+        return made ?: own
+    }
+
+    /** Film or series groups (id → name) of [type] "vod" or "series"; empty when the portal has none. */
+    fun categories(portal: String, mac: String, userAgent: String?, box: String?, type: String): Map<String, String> =
+        runCatching { call(portal, mac, userAgent, box, "type=$type&action=get_categories") { StalkerJson.genres(it).ifEmpty { null } } }.getOrNull().orEmpty()
+
+    /**
+     * Every film or series of [type] ("vod", "series"), page by page (GitHub #108), each page to [onPage]. Portals send
+     * 14 a page: [maxPages] keeps a huge library from asking thousands of times. Returns how many came.
+     * shortcut: at most [maxPages] pages a list (14 × 400 = 5,600 titles); load per group on demand if a provider has more.
+     */
+    fun titles(portal: String, mac: String, userAgent: String?, box: String?, type: String, maxPages: Int = 400, onPage: (List<StalkerVod>) -> Unit): Int {
+        var count = 0
+        var page = 1
+        while (page <= maxPages) {
+            val got = call(portal, mac, userAgent, box, "type=$type&action=get_ordered_list&category=*&genre=*&sortby=added&p=$page") { StalkerJson.vodPage(it) }
+                ?: break
+            if (got.items.isEmpty()) break
+            onPage(got.items)
+            count += got.items.size
+            val per = got.perPage ?: got.items.size
+            val total = got.total
+            if (total != null && page * per >= total) break
+            page++
+        }
+        return count
+    }
+
+    /**
+     * A series' seasons. Portals that list series apart (type=series) give them by the series' id; older ones, which list
+     * series among their films, the same way under type=vod.
+     */
+    fun seasons(portal: String, mac: String, userAgent: String?, box: String?, seriesId: String): List<StalkerSeason> {
+        for (type in listOf("series", "vod")) {
+            val found = runCatching {
+                call(portal, mac, userAgent, box, "type=$type&action=get_ordered_list&movie_id=${enc(seriesId)}&season_id=0&episode_id=0&p=1") {
+                    StalkerJson.seasons(it).ifEmpty { null }
+                }
+            }.getOrNull()
+            if (!found.isNullOrEmpty()) return found
+        }
+        return emptyList()
+    }
+
+    /** A film's link, or an episode's ([episode]: its number in the season the command names). */
+    fun vodLink(portal: String, mac: String, cmd: String, episode: Int?, userAgent: String?, box: String? = null): String? {
+        val made = runCatching {
+            call(portal, mac, userAgent, box, "type=vod&action=create_link&cmd=${enc(cmd)}&series=${episode ?: ""}&forced_storage=undefined&disable_ad=0&download=0") {
+                StalkerJson.link(it)
+            }
+        }.getOrNull()
+        app.tiviate.data.EventLog.note("Stalker", if (made != null) "film link on ${server(made)}: ${StalkerUrls.shape(made)}" else "no film link: create_link answered nothing")
         return made ?: StalkerUrls.streamUrl(cmd)?.takeUnless { "//localhost" in it }
     }
 
+    /**
+     * An archive link (GitHub #111): the portal's own guide for the channel [channelId] that day gives the programme's id,
+     * and tv_archive's create_link the link for it. [startSec] is the programme's start in the guide Tiviate shows; the
+     * portal's may differ by a few minutes.
+     */
+    fun archiveLink(portal: String, mac: String, channelId: String, startSec: Long, userAgent: String?, box: String? = null): String? {
+        val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).apply { timeZone = java.util.TimeZone.getTimeZone(zone()) }
+            .format(java.util.Date(startSec * 1000))
+        var programme: app.tiviate.core.stalker.StalkerProgramme? = null
+        var page = 1
+        while (programme == null && page <= 12) {
+            val got = runCatching {
+                call(portal, mac, userAgent, box, "type=epg&action=get_simple_data_table&ch_id=${enc(channelId)}&date=$day&p=$page") { StalkerJson.programmes(it) }
+            }.getOrNull() ?: break
+            programme = got.items.minByOrNull { kotlin.math.abs(it.startSec - startSec) }?.takeIf { kotlin.math.abs(it.startSec - startSec) <= 15 * 60 || startSec in it.startSec until it.stopSec }
+            val total = got.total
+            if (got.items.isEmpty() || total == null || page * (got.perPage ?: got.items.size) >= total) break
+            page++
+        }
+        val id = programme?.id ?: run {
+            app.tiviate.data.EventLog.note("Stalker", "archive: the portal's guide has no programme at that time for channel $channelId")
+            return null
+        }
+        val made = runCatching {
+            call(portal, mac, userAgent, box, "type=tv_archive&action=create_link&cmd=${enc("auto /media/$id.mpg")}&series=&forced_storage=&disable_ad=0&download=0") {
+                StalkerJson.link(it)
+            }
+        }.getOrNull()
+        app.tiviate.data.EventLog.note("Stalker", if (made != null) "archive link on ${server(made)}: ${StalkerUrls.shape(made)}" else "no archive link: tv_archive's create_link answered nothing")
+        return made
+    }
+
+    private fun server(link: String): String = runCatching { java.net.URI(link).let { "${it.host}:${if (it.port > 0) it.port else 80}" } }.getOrDefault("?")
+
     /** [query] with the session's token; when the answer reads as nothing (an expired token), once more after a new handshake. */
-    private fun <T> call(portal: String, mac: String, userAgent: String?, query: String, read: (BufferedSource) -> T?): T? {
-        val first = session(portal, mac, userAgent, fresh = false)
+    private fun <T> call(portal: String, mac: String, userAgent: String?, box: String?, query: String, read: (BufferedSource) -> T?): T? {
+        val first = session(portal, mac, userAgent, box, fresh = false)
         get(first.endpoint, query, portal, mac, userAgent, first.token, read)?.let { return it }
-        val again = session(portal, mac, userAgent, fresh = true)
+        val again = session(portal, mac, userAgent, box, fresh = true)
         return get(again.endpoint, query, portal, mac, userAgent, again.token, read)
     }
 
-    private fun session(portal: String, mac: String, userAgent: String?, fresh: Boolean): Session {
-        val key = "$portal|$mac"
+    private fun session(portal: String, mac: String, userAgent: String?, box: String?, fresh: Boolean): Session {
+        val key = "$portal|$mac|${box.orEmpty()}"
         if (!fresh) sessions[key]?.let { return it }
         var reached = false
         for (endpoint in StalkerUrls.endpoints(portal)) {
@@ -60,8 +159,18 @@ class StalkerPortal(private val http: OkHttpClient, private val zone: () -> Stri
             } catch (e: IOException) {
                 null
             } ?: continue
+            // GitHub #109: portals with a login and password take them right after the handshake, with the token.
+            StalkerBox.credentials(box)?.let { (login, password) ->
+                // Only a plain "no" stops here: a portal without do_auth answers something else and is used as before.
+                val refused = runCatching {
+                    get(endpoint, "type=stb&action=do_auth&login=${enc(login)}&password=${enc(password)}", portal, mac, userAgent, token) {
+                        REFUSED.containsMatchIn(it.readUtf8())
+                    }
+                }.getOrNull() == true
+                if (refused) throw SyncException("The portal didn't accept this username and password. Check the ones your provider gave you.")
+            }
             // Most portals only accept the token once the box has sent its profile; the answer itself isn't needed.
-            runCatching { get(endpoint, PROFILE, portal, mac, userAgent, token) { } }
+            runCatching { get(endpoint, PROFILE + StalkerBox.query(box), portal, mac, userAgent, token) { } }
             return Session(endpoint, token).also { sessions[key] = it }
         }
         throw SyncException(
@@ -91,6 +200,37 @@ class StalkerPortal(private val http: OkHttpClient, private val zone: () -> Stri
         const val MAG_AGENT = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
         private const val PROFILE = "type=stb&action=get_profile&hd=1&num_banks=2&stb_type=MAG250&image_version=218&video_out=hdmi" +
             "&auth_second_step=1&hw_version=1.7-BD-00&not_valid_token=0&client_type=STB&api_signature=262&prehash=0"
+        private val REFUSED = Regex("\"js\"\\s*:\\s*false")
+    }
+}
+
+/**
+ * The box's serial number and device ID, for portals that check them besides the MAC (Reddit: "many portals require it"),
+ * and the portal's login and password where it has them (GitHub #109). Kept as "sn=…&device_id=…&login=…&password=…" in
+ * the playlist's unused password column (no database migration).
+ */
+object StalkerBox {
+    fun encode(serial: String, deviceId: String, login: String = "", password: String = ""): String? = listOfNotNull(
+        serial.trim().ifEmpty { null }?.let { "sn=" + URLEncoder.encode(it, "UTF-8") },
+        deviceId.trim().ifEmpty { null }?.let { "device_id=" + URLEncoder.encode(it, "UTF-8") },
+        login.trim().ifEmpty { null }?.let { "login=" + URLEncoder.encode(it, "UTF-8") },
+        password.ifEmpty { null }?.let { "password=" + URLEncoder.encode(it, "UTF-8") },
+    ).joinToString("&").ifEmpty { null }
+
+    private fun fields(saved: String?): Map<String, String> =
+        saved.orEmpty().split('&').mapNotNull { p -> p.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") } }.toMap()
+
+    /** The saved serial number and device ID ("" when not given). */
+    fun decode(saved: String?): Pair<String, String> = fields(saved).let { it["sn"].orEmpty() to it["device_id"].orEmpty() }
+
+    /** The saved login and password; null when the portal has no login. */
+    fun credentials(saved: String?): Pair<String, String>? = fields(saved).let { f -> f["login"]?.let { it to f["password"].orEmpty() } }
+
+    /** The profile's extra fields: a MAG box sends its device ID twice (device_id and device_id2). */
+    fun query(saved: String?): String {
+        val (sn, id) = decode(saved)
+        fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+        return (if (sn.isEmpty()) "" else "&sn=${enc(sn)}") + (if (id.isEmpty()) "" else "&device_id=${enc(id)}&device_id2=${enc(id)}")
     }
 }
 
@@ -101,21 +241,51 @@ class StalkerPortal(private val http: OkHttpClient, private val zone: () -> Stri
 object StalkerLinks {
     const val SCHEME = "stalker"
 
-    /** "stalker://12/live.m3u8?cmd=…": the name tells the player it's HLS when the command shows it (else it finds out). */
-    fun of(playlistId: Long, cmd: String): String {
-        val hls = StalkerUrls.streamUrl(cmd)?.substringBefore('?')?.endsWith(".m3u8") == true || "extension=m3u8" in cmd
-        return "$SCHEME://$playlistId/${if (hls) "live.m3u8" else "live"}?cmd=" + URLEncoder.encode(cmd, "UTF-8")
+    /**
+     * "stalker://12/live.m3u8?cmd=…&ch=…": the name tells the player it's HLS when the command shows it (else it finds out);
+     * [channelId] (the portal's) is what its archive needs.
+     */
+    fun of(playlistId: Long, cmd: String, channelId: String? = null): String =
+        "$SCHEME://$playlistId/${if (hls(cmd)) "live.m3u8" else "live"}?cmd=" + URLEncoder.encode(cmd, "UTF-8") +
+            (channelId?.let { "&ch=" + URLEncoder.encode(it, "UTF-8") } ?: "")
+
+    /** A film's link, or an episode's ([episode]: its number in the season the command names). GitHub #108. */
+    fun vod(playlistId: Long, cmd: String, episode: Int? = null): String =
+        "$SCHEME://$playlistId/${if (hls(cmd)) "vod.m3u8" else "vod"}?cmd=" + URLEncoder.encode(cmd, "UTF-8") + (episode?.let { "&series=$it" } ?: "")
+
+    private fun hls(cmd: String) = StalkerUrls.streamUrl(cmd)?.substringBefore('?')?.endsWith(".m3u8") == true || "extension=m3u8" in cmd
+
+    /** A stored link: its playlist, what it is ("live", "vod", "archive"), the command and what goes with it. */
+    data class Link(val playlistId: Long, val kind: String, val cmd: String, val channelId: String?, val episode: Int?, val startSec: Long?)
+
+    fun link(link: String): Link? {
+        if (!link.startsWith("$SCHEME://")) return null
+        val rest = link.removePrefix("$SCHEME://")
+        val id = rest.substringBefore('/').toLongOrNull() ?: return null
+        val kind = rest.substringAfter('/').substringBefore('?').substringBefore('.')
+        val q = rest.substringAfter('?', "").split('&').mapNotNull { p ->
+            p.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") }
+        }.toMap()
+        val cmd = q["cmd"]?.ifEmpty { null } ?: return null
+        return Link(id, kind, cmd, q["ch"], q["series"]?.toIntOrNull(), q["start"]?.toLongOrNull())
     }
 
     /** The playlist id and the command of a stored link; null for any other link. */
-    fun parse(link: String): Pair<Long, String>? {
-        if (!link.startsWith("$SCHEME://")) return null
-        val id = link.removePrefix("$SCHEME://").substringBefore('/').toLongOrNull() ?: return null
-        val cmd = link.substringAfter("?cmd=", "").ifEmpty { return null }
-        return id to java.net.URLDecoder.decode(cmd, "UTF-8")
-    }
+    fun parse(link: String): Pair<Long, String>? = link(link)?.let { it.playlistId to it.cmd }
 
     @Volatile var resolve: (String) -> String? = { null }
+
+    /**
+     * Headers a portal channel's stream goes out with, as a MAG box sends them: its model, the MAC cookie and the portal
+     * as referrer (reports #135 #136: the stream server reset every connection that came without them; TiviMate played).
+     */
+    @Volatile var headers: (String) -> Map<String, String> = { emptyMap() }
+
+    fun boxHeaders(portal: String, mac: String, zone: String = java.util.TimeZone.getDefault().id): Map<String, String> = mapOf(
+        "X-User-Agent" to "Model: MAG250; Link: WiFi",
+        "Cookie" to "mac=$mac; stb_lang=en; timezone=$zone",
+        "Referer" to portal.trim(),
+    )
 
     /**
      * The User-Agent a portal channel's stream wants when its playlist sets none: the MAG box's, the one the portal session

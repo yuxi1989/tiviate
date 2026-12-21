@@ -42,9 +42,12 @@ others find it.
 All screenshots were taken on an Android TV emulator with Tiviate's **test playlist**: made-up channels
 ("Aurora News", "Beacon Sports"…), the project's own test video and a generated guide. No real broadcaster
 content is shown. Movies & Series shows the Blender Foundation's open films (CC-BY) with drawn posters, and
-Sports a made-up scoreboard.
+Sports a made-up scoreboard. The Ask Tiviate screenshot shows a real answer from Claude about Tiviate's own settings.
 
 <table>
+  <tr>
+    <td align="center" colspan="2"><img src="docs/screenshots/21-ask-tiviate.png" alt="Ask Tiviate, the AI assistant"><br><sub><b>Ask Tiviate</b> (new) — "make the subtitles bigger": done, with Undo and the setting one press away (here with Claude and your own key)</sub></td>
+  </tr>
   <tr>
     <td align="center"><img src="docs/screenshots/18-sports.png" alt="Sports with scores"><br><sub><b>Sports</b> (new) — live scores, your teams first, the channels that show each game</sub></td>
     <td align="center"><img src="docs/screenshots/20-settings-sports.png" alt="Settings, Sports"><br><sub><b>Settings → Sports</b> (new) — scores on or off, your leagues and teams</sub></td>
@@ -154,20 +157,25 @@ phone (same Wi-Fi), and send the login, a link or an M3U file from the phone; th
 Every feature is free. There is no premium version, no account, no activation and no ads.
 
 ### 🆕 Watch more
-- **Catch-up**: programmes that already aired play from the provider's archive (↺ in the TV guide); Huawei/ZTE
+- **Catch-up**: programmes that already aired play from the provider's archive (↺ in the TV guide, a clock after the
+  channel's name in the channel list); Huawei/ZTE
   `playseek` links, and an option to try catch-up on channels whose playlist doesn't announce it
 - **Sports**: the games on now and later today from your TV guide, one OK from playing (or a reminder); turn on
   **scores and fixtures** (Settings → Sports, off by default) for live scores, yesterday to tomorrow, in the leagues
   you pick, with the channels that show each game (*SHOWING IT* / *MAYBE*), and follow your teams; football down to
   the lower divisions, cups and international tournaments, rugby, golf, NASCAR and more; **game details** (line-ups,
   goals and cards, form, the league table), **spoiler-free scores**, **best quality first** and a **preview** of a game
-  while you choose (each off until you turn it on); don't watch sports? **Show Sports** off takes it out of the menus
+  while you choose (each off until you turn it on); your provider's **event channels** (LIVE EVENTS, PPV) named after
+  their game, and **Live events only**; don't watch sports? **Show Sports** off takes it out of the menus
+- **Ask Tiviate**: an AI assistant with your own key — see [Ask Tiviate](#-ask-tiviate-ai-assistant) below
+- **Radar**: what started in the last half hour and what starts in the next two, across your channels, by kind
+  (sports, movies, series, news, kids, documentaries), from your own TV guide
 - **Movies & Series** for Xtream accounts and M3U links from Xtream panels: a large picture of the highlighted
   title, rows (Continue watching, Recently added, My list, Favorites, one per group), search, sorting and genres;
   pages with backdrop, trailer, cast, seasons and episodes with pictures; resume where you stopped, **Continue
   watching offers the next episode** (hold OK to remove a card), the next episode plays by itself (with *Still
-  watching?* after three in a row), skip intro, "New episodes" badges, **hide the groups you don't want**, and the
-  sound and subtitles you chose are kept per title; **download** films and episodes, and a **Speed** button (0.5×–2×)
+  watching?* after three in a row), skip intro, "New episodes" badges, **hide the groups you don't want** or **put them in your own order**, and the
+  sound and subtitles you chose are kept per title; **download** films and episodes, and a **Speed** button (0.5×–2×, with 1.1×, 1.15× and 1.2×; also for archive programmes)
   (both off until you turn them on)
 - **Play from another playlist**: a channel that can't play plays from the same channel in your other playlists
 - **Optional extras with your own free keys** ([how to get them](docs/API_KEYS.md)): IMDb and Rotten Tomatoes
@@ -188,6 +196,42 @@ Every feature is free. There is no premium version, no account, no activation an
 - **DRM channels**: Widevine, ClearKey and PlayReady from `#KODIPROP` lines (the provider's licence server or keys
   from your playlist), and **DASH (.mpd)** streams
 
+### 🤖 Ask Tiviate (AI assistant)
+Talk to Tiviate in your own words, typed or spoken, and it does it — with **your own AI key**, so nothing goes through a
+server of ours and there's still no account. Off until you turn it on.
+
+- **Set up**: Settings → **AI assistant** → choose a service, add your key (on a TV you can send it from your phone),
+  pick a model from the service's own list, then *Save and check*. Services: **Claude**, **ChatGPT (OpenAI)**,
+  **Gemini**, **Grok**, **DeepSeek**, **Qwen**, **Kimi**, **GLM**, **MiniMax**, **Mistral**, **Groq**, **OpenRouter**
+  (many AIs with one key), **Ollama on your own computer**, or any other OpenAI-compatible service by its address
+- **Open it** from the side menu (*Ask Tiviate*), the ✨ next to the microphone in **Search** (or *Ask Tiviate about…*
+  when a search finds nothing), the **Ask Tiviate** player option card — so any **remote button** can open it — or
+  **from your phone**: *Type on your phone* shows a QR code; type or speak there (handy on Fire TV, where the remote's
+  microphone belongs to Alexa) and the answer shows on the phone and the TV
+- **Watch**: "play BBC One", "put channel 5 on", "the football tonight", "the channel I was watching before", "show
+  BBC One and Sky News together" (multi-view), "yesterday's MasterChef from the archive", "start this from the beginning"
+- **The player**: pause, skip forward or back, speed, reload, picture-in-picture, another link for the channel, open it
+  in VLC, sound and subtitle tracks ("English sound", "subtitles off"), sleep timer ("turn off in 30 minutes")
+- **Find out**: what's on now and later, what just started (Radar), games with scores and the channels showing them,
+  "when does my subscription end?", "is there an update?"
+- **Movies & Series**: find and play films and series ("play the next episode of Friends", "what was I watching?"),
+  My list, recently added, categories; play your recordings
+- **Remind and record**: "remind me when the news starts", "record every episode of MasterChef", cancel what hasn't
+  started yet
+- **Settings**: changes 130 of them in one sentence ("make the subtitles bigger", "hide Radar", "bigger buffer",
+  "language German"), each with an **Undo** button; for the rest it says exactly where they are, with an **Open** button
+- **Organise**: hide, show or rename channels and groups, and find channels **without a guide** and link the right one —
+  each with **Undo**
+- **"How do I…?"** answered about the whole app, in your language; **"why isn't this channel playing?"** answered from
+  Tiviate's own player log, with a button that sends the developer a report
+- **AI subtitles** (each off until you turn it on): **translate subtitles** into your language as they appear, and, as a
+  test, **live subtitles from the sound** with a service that has speech-to-text (OpenAI, Groq)
+- **Remembers** the conversation after a restart (*New conversation* clears it)
+- **Kept safe**: it never sees your logins, playlist links or PIN; it can't change the PIN, parental control, profiles or
+  keys, and deletes nothing; locked Settings and channels still ask for the PIN; not in a kids profile. Your key stays
+  on the device (not in backups). Each question costs a little on your AI account — a fast, cheap model works well.
+  What is sent: [PRIVACY.md](PRIVACY.md)
+
 ### 📱 Phones and tablets
 - **Touch everywhere**: tap, long-press and scroll on every screen, with haptic feedback
 - The layout follows the device: **TV**, **phone** or **tablet**, and changes when you turn it
@@ -198,6 +242,8 @@ Every feature is free. There is no premium version, no account, no activation an
 - **Options** on the video opens every player option, as on TV
 - **Tablets**: upright like a phone with what's next beside each channel; sideways like the TV app, with touch
 - Works with **gesture navigation** and **three-button navigation**; edge to edge, clear of the camera cut-out
+- **Car screens** (Android Automotive): steady taps on the option tiles while driving, and Back opens the TV guide on
+  screens that never turn upright
 
 ### 📺 Playback
 - Media3 (ExoPlayer) engine with **hardware decoding** and automatic software fallback
@@ -210,23 +256,28 @@ Every feature is free. There is no premium version, no account, no activation an
   an **audio passthrough** switch and a **UDP proxy** (udpxy) for multicast channels
 - **Pause live TV**, then *Back to live*
 - **Audio tracks**, "use this language for all channels", **surround** preference
-- **Subtitles**: per channel or for all channels, follow the TV's caption style, **closed captions (CC)** on channels that carry them; **English channels get subtitles by default**, Hindi and other channels don't (switchable)
+- **Subtitles**: per channel or for all channels, follow the TV's caption style or Tiviate's own **size, position and
+  background**, **closed captions (CC)** on channels that carry them; **English channels get subtitles by default**, Hindi and other channels don't (switchable)
 - **Audio sync** (−500 to +500 ms), per channel or for all
 - **Display mode** (Fit, Stretch, Fill, 16:9, 4:3) and **zoom**, per channel or for all
 - **Video quality** (automatic or a fixed resolution), **stats** overlay (codec, bitrate, buffer, dropped frames)
 - **Sleep timer**, **picture-in-picture** (option card, or on the Home button), always-open-in-another-player
+- **Screen off** for music channels: the picture goes black, the sound goes on, any button brings it back
 - **Android TV home screen rows**: your **Favorites** and **Recent** channels on the home screen; pick one to start watching it;
   films and episodes you haven't finished in the **Watch Next** row (off by default)
 
 ### 🧭 Browsing
 - **TV guide** with a live preview, the programme on now, **minutes left**, descriptions and images; the playing channel has a **green "live" border**
 - The guide **keeps up with the clock** and returns to *now*; past days kept (1–7) and the future as far as your provider publishes; **fetched again automatically** when it is about to run out
-- **Groups column** (Left) with icons and channel counts, **side menu** (Left again)
+- **Groups column** (Left) with icons and channel counts, **side menu** (Left again), where the **playlist's name** switches to another one
 - **Channel list** with what's on now, optional preview window, autoplay while browsing, "stay on the list"
 - **Guide over the video** (overlay mode) as an option, or a **smaller video preview** for more rows of the guide
 - **Favorites** (numbered from 1 if you like, sorted by your order, name or number), **Global favorites** (from all playlists), **Recent** channels (count and delay adjustable), **your own groups**,
   and a **Catch-up** group with every channel that has an archive (off by default)
 - **Search** over channels and the programmes on now, with the playing channel still in view
+- **All channels in all playlists** as one group (Settings → Appearance), and the **channel list on its own** without the
+  programmes or details beside it, if you prefer
+- **Sports and Radar open at once**: they're prepared in the background from the TV guide on the device
 - **Previous channel** key and option card, and up to three **Recent channel** cards after it; **peek** at the next/previous channel's programme from the info bar (Info, then Left/Right)
 - Opens on the **last group** you used (Favorites, Recent, your own groups included); **no autoplay** on start — OK plays
 
@@ -244,7 +295,8 @@ Every feature is free. There is no premium version, no account, no activation an
 
 ### 📥 Playlists and guide
 - **M3U / M3U8 links**, **Xtream Codes** (account status, expiry with days left, connections), **Stalker portals**
-  (the portal address and the MAC your provider registered), **local `.m3u` files** with a built-in file browser
+  (the portal address and the MAC your provider registered, plus a serial number and device ID for portals that check
+  them), **local `.m3u` files** with a built-in file browser
 - Several playlists; switch between them in Settings → Playlists (*Use this playlist*) or from the groups column;
   turn a playlist off, put them in your order, and update one when you switch to it
 - **Update playlists** when Tiviate starts, every day, week or month; the guide every 6/12/24 hours
@@ -270,6 +322,8 @@ Every feature is free. There is no premium version, no account, no activation an
 - **Remote buttons**: give any button your own action in fullscreen for a press, a double press and a hold (next /
   previous playlist included); advanced mode adds OK, the arrows and CH±, and holding Back for 5 seconds always brings
   the normal keys back
+- **Loop lists**: Down on the last channel goes back to the first; **OK shows the info bar** if you like; headphone,
+  Bluetooth and car steering-wheel **media buttons change channel** (optional)
 - Keep the channel playing while Settings is open (a small picture beside the sections)
 - **Hold Back** on any screen to return to the player; optionally **Back in the TV guide returns to the channel**, and
   **Exit Tiviate** is in the player options on every screen size
@@ -278,8 +332,13 @@ Every feature is free. There is no premium version, no account, no activation an
   *Check for updates*), shows what's new, downloads the APK and opens the installer; *Later* skips that
   version, and the check can be turned off
 - **Backup and restore**: playlists (with their logins), favorites, recent channels, your own groups, hidden /
-  renamed / reordered channels, guide links and all settings in one file in `Download/Tiviate` (or Tiviate's own folder on TVs that don't allow it); restore from
+  renamed / reordered channels, guide links, where you stopped in films and episodes, watched marks and all settings in one file in `Download/Tiviate` (or Tiviate's own folder on TVs that don't allow it); restore from
   the list, pick any backup file, or open one from a file manager, for example after reinstalling
+- **Sync between devices** (Settings → Sync): playlists, favorites, groups, watch progress and settings stay the same on
+  your TVs and phones, with no account with us: over the same Wi-Fi (no server), through a hidden folder in your own
+  Google Drive (with your own free key, see [API_KEYS.md](docs/API_KEYS.md)), a WebDAV folder (Nextcloud, a NAS) or a
+  folder another app keeps in step (Syncthing, Dropbox, a USB drive); a change on one device and a different change on
+  the other are both kept
 - **Send a report to the developer** straight from Settings → About (add an email or a Reddit or GitHub name if you
   want an answer), and **automatic crash and problem reports**
   (off by default); or **Send logs** as a file. Links are cut down to their server and logins taken out
@@ -314,6 +373,9 @@ Everything works with a basic Fire TV remote.
 | **Back** | TV guide | Close | Press twice to exit |
 | **Hold Back** | Back to the player from any screen | | |
 
+Any button can be given another job in Settings → Remote control → **Remote buttons** — for example opening
+**Ask Tiviate**.
+
 ---
 
 ## 🛠️ Building from source
@@ -333,6 +395,9 @@ cd tiviate
   `keyPassword`. Every update must be signed with the same key, or TVs refuse to install it over the old one.
 - **Release build** is minified with R8 (`app/proguard-rules.pro`); classes loaded by name, like the FFmpeg
   renderer, have keep rules.
+- **Google Play build (TVphile):** `./gradlew :app:bundleRelease -Pplay` builds the same code as **TVphile**, the
+  version on Google Play: its own name, icon (`app/src/play/res`) and package, updates through Play, and no donation
+  links. `-Pfdroid` builds the F-Droid version (updates left to F-Droid).
 - **README screenshots:** `./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=app.tiviate.ReadmeScreenshots -Pandroid.testInstrumentationRunnerArguments.screenshots=true`, then `adb pull /sdcard/tiviate-shots/ docs/screenshots/`.
 - **Optional real-provider check:** `local.test.properties` (git-ignored) with `xtream.server`,
   `xtream.username`, `xtream.password` enables `RealProviderSyncTest`. Never commit it.

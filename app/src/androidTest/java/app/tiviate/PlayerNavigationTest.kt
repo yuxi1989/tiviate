@@ -63,6 +63,38 @@ class PlayerNavigationTest {
         rule.waitUntil(5_000) { current() == "Aurora News" }
     }
 
+    /** Discussion #121 (puxxi2003): with the video in its preview window, the programme's description goes under it, whole. */
+    @Test
+    fun withThePreviewWindowTheDescriptionGoesUnderTheVideo() {
+        runBlocking { graph.settings.update { it.copy(okOpensChannelList = true, listPreview = true, programmesBesideList = true, listShowDescription = true) } }
+        rule.waitForIdle()
+        Remote.ok()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("channel_programmes") }
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("channel_programme_about_wide") && rule.textExists("of Aurora News.") }
+        org.junit.Assert.assertFalse("not also at the foot of the programmes", rule.onAllNodesWithTagExists("channel_programme_about"))
+    }
+
+    /** GitHub #127 (selivanoff2009): Right on a programme beside the list shows its whole description; Back closes it. */
+    @Test
+    fun rightOnAProgrammeShowsItsWholeDescription() {
+        runBlocking { graph.settings.update { it.copy(okOpensChannelList = true, listPreview = true, programmesBesideList = true, listShowDescription = true) } }
+        rule.waitForIdle()
+        Remote.ok()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("channel_programmes") && rule.onAllNodesWithTagExists("channel_programme_about_wide") }
+        val shell = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+        shell.executeShellCommand("screencap -p /sdcard/tiviate-panel-preview.png").close()
+        Thread.sleep(800)
+        Remote.right() // into the programmes
+        rule.waitForIdle()
+        Remote.right()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("programme_details") }
+        shell.executeShellCommand("screencap -p /sdcard/tiviate-programme-details.png").close()
+        Thread.sleep(800)
+        Remote.back()
+        rule.waitUntil(5_000) { !rule.onAllNodesWithTagExists("programme_details") }
+        org.junit.Assert.assertTrue("the list stays", rule.onAllNodesWithTagExists("channel_programmes"))
+    }
+
     /** GitHub issue #10: OK opens the channel list (TiviMate's way) when turned on; holding OK still opens the options. */
     @Test
     fun okCanOpenTheChannelList() {
@@ -100,12 +132,17 @@ class PlayerNavigationTest {
         rule.waitUntil(5_000) { current() == "Beacon Sports" }
         Remote.left()
         rule.waitUntil(5_000) { current() == "Aurora News" }
-        // No guide: its card is gone from the options. (The Guide key would open the channel list, but Android TV and
-        // Google TV keep that key for the system's own live TV app, so a test can't press it there.)
-        Remote.down()
-        rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("options_panel") && rule.onAllNodesWithTagExists("option_channels") }
-        assertTrue(!rule.onAllNodesWithTagExists("option_guide"))
+        // Guide turned off: Right and Back keep their guide-less ways, but the playlist has a guide, so its card stays in the
+        // options and Back from the guide returns to the channel (Reddit, Vincenz-G, 0.8.9). (The Guide key would open the
+        // channel list, but Android TV and Google TV keep that key for the system's own live TV app, so a test can't press it.)
         assertTrue(!rule.onAllNodesWithTagExists("guide_screen"))
+        Remote.down()
+        rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("options_panel") && rule.onAllNodesWithTagExists("option_guide") }
+        rule.onNodeWithTag("option_guide").activate()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("guide_screen") }
+        Remote.back()
+        rule.waitUntil(5_000) { !rule.onAllNodesWithTagExists("guide_screen") }
+        assertTrue("still playing", graph.player.engine.state.value.isPlaying)
     }
 
     @Test
@@ -191,7 +228,9 @@ class PlayerNavigationTest {
         Remote.menu()
         rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("options_panel") }
         rule.waitForIdle()
-        repeat(12) { if (runCatching { rule.onNodeWithTag("option_favorite").assertIsFocused() }.isFailure) { Remote.right(); rule.waitForIdle() } }
+        // Reload sits early among the cards since 0.9.1 (GitHub #84): Favorite is further along.
+        repeat(25) { if (runCatching { rule.onNodeWithTag("option_favorite").assertIsFocused() }.isFailure) { Remote.right(); rule.waitForIdle() } }
+        rule.onNodeWithTag("option_favorite").assertIsFocused()
         Remote.ok()
         rule.waitUntil(3_000) { runBlocking { graph.channels.favoriteKeys(graph.player.current.value!!.playlistId).first().isNotEmpty() } }
     }
@@ -272,6 +311,19 @@ class PlayerNavigationTest {
         rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("guide_screen") }
         assertEquals("the channel keeps playing in the preview", starts, graph.player.engine.startCount)
         assertNotEquals(null, graph)
+    }
+
+    /** GitHub #100: Down on the "Unavailable" card stays on its buttons; it moved to the options behind the card. */
+    @Test
+    fun downStaysOnTheErrorCard() {
+        fixtures.failStreams = true
+        Remote.up() // tune the next channel: its stream now fails
+        rule.waitUntil(20_000) { rule.onAllNodesWithTagExists("error_card") }
+        rule.waitForIdle()
+        rule.onNodeWithTag("error_retry").assertIsFocused()
+        Remote.down()
+        rule.waitForIdle()
+        rule.onNodeWithTag("error_retry").assertIsFocused()
     }
 
     @Test

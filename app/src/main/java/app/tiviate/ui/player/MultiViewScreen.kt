@@ -87,17 +87,36 @@ private const val TILES = 4
 
 enum class TileMove { LEFT, RIGHT, UP, DOWN }
 
-/** The tile the D-pad moves to: in 2 × 2, or with one big tile (0) left and three small (1-3) down the right ([big]). */
-internal fun multiViewMove(selected: Int, move: TileMove, big: Boolean): Int = if (big) when (move) {
-    TileMove.LEFT -> 0
-    TileMove.RIGHT -> if (selected == 0) 1 else selected
-    TileMove.UP -> if (selected >= 2) selected - 1 else selected
-    TileMove.DOWN -> if (selected in 1..2) selected + 1 else selected
-} else when (move) {
-    TileMove.LEFT -> if (selected % 2 == 1) selected - 1 else selected
-    TileMove.RIGHT -> if (selected % 2 == 0) selected + 1 else selected
-    TileMove.UP -> if (selected >= 2) selected - 2 else selected
-    TileMove.DOWN -> if (selected < 2) selected + 2 else selected
+/** 2 × 2, one big and three small, or two side by side (Reddit, dberthia: more layouts). */
+internal enum class MultiLayout { GRID, BIG, TWO }
+
+internal fun multiLayout(big: Boolean, two: Boolean): MultiLayout = when {
+    two -> MultiLayout.TWO
+    big -> MultiLayout.BIG
+    else -> MultiLayout.GRID
+}
+
+internal fun multiViewMove(selected: Int, move: TileMove, big: Boolean): Int = multiViewMove(selected, move, if (big) MultiLayout.BIG else MultiLayout.GRID)
+
+/** The tile the D-pad moves to: in 2 × 2, with one big tile (0) left and three small (1-3) down the right, or two side by side. */
+internal fun multiViewMove(selected: Int, move: TileMove, layout: MultiLayout): Int = when (layout) {
+    MultiLayout.BIG -> when (move) {
+        TileMove.LEFT -> 0
+        TileMove.RIGHT -> if (selected == 0) 1 else selected
+        TileMove.UP -> if (selected >= 2) selected - 1 else selected
+        TileMove.DOWN -> if (selected in 1..2) selected + 1 else selected
+    }
+    MultiLayout.TWO -> when (move) {
+        TileMove.LEFT -> 0
+        TileMove.RIGHT -> 1
+        TileMove.UP, TileMove.DOWN -> selected
+    }
+    MultiLayout.GRID -> when (move) {
+        TileMove.LEFT -> if (selected % 2 == 1) selected - 1 else selected
+        TileMove.RIGHT -> if (selected % 2 == 0) selected + 1 else selected
+        TileMove.UP -> if (selected >= 2) selected - 2 else selected
+        TileMove.DOWN -> if (selected < 2) selected + 2 else selected
+    }
 }
 
 /**
@@ -122,7 +141,8 @@ fun MultiViewScreen() {
     // Empty for a tile replaces one still waiting.
     val pickLock = remember { Mutex() }
     val picks = remember { arrayOfNulls<Job>(TILES) }
-    val big by produceState(false) { graph.settings.screenSettings.collect { value = it.multiViewBig } }
+    val layout by produceState(MultiLayout.GRID) { graph.settings.screenSettings.collect { value = multiLayout(it.multiViewBig, it.multiViewTwo) } }
+    val big = layout == MultiLayout.BIG
     val playlistUa by produceState<String?>(null) {
         value = graph.settings.settings.first().activePlaylistId?.let { graph.playlists.get(it)?.userAgent }
     }
@@ -135,6 +155,11 @@ fun MultiViewScreen() {
         if (tiles[0] == null && current != null) {
             val playing = from ?: graph.playlists.get(current.playlistId)?.let { PlaylistChannel(current, it) }
             tiles[0] = TileChoice(current, playing, from?.let { tf("Playing from %s", it.playlist.name) })
+        }
+        // Ask Tiviate → "show these together": the channels it found, tile by tile (within the account's connections).
+        graph.multiViewChannels.value.takeIf { it.isNotEmpty() }?.let { chosen ->
+            graph.multiViewChannels.value = emptyList()
+            chosen.take(TILES).forEachIndexed { i, ch -> tiles[i] = withinLimit(graph, ch, tiles.filterIndexed { j, _ -> j < i }.filterNotNull(), limits) }
         }
         // Sports → Watch in multi-view: the game's channel in the next tile (within the account's connections).
         graph.multiViewExtra.value?.let { extra ->
@@ -159,18 +184,38 @@ fun MultiViewScreen() {
         channel?.let { graph.player.tune(it, playlistUa) }
     }
     BackHandler(enabled = !picking) { leave() }
+    // One big and three small: a small tile's channel swaps into the big one (an imd-tv idea). Also straight from the
+    // tile: hold OK, or on a touch screen a double tap or a long press (discussion #122, AlexYangYH).
+    fun makeMain(i: Int): Boolean {
+        if (!big || i == 0 || tiles[i] == null) return false
+        val small = tiles[i]
+        tiles[i] = tiles[0]
+        tiles[0] = small
+        selected = 0
+        return true
+    }
+    val okPress = remember { app.tiviate.ui.components.LongPressDetector() }
 
     Column(
         Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black).testTag("multiview_screen")
             .focusRequester(root)
             .onKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown || picking) return@onKeyEvent false
-                when (e.nativeKeyEvent.keyCode) {
-                    AndroidKeyEvent.KEYCODE_DPAD_LEFT -> { selected = multiViewMove(selected, TileMove.LEFT, big); true }
-                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> { selected = multiViewMove(selected, TileMove.RIGHT, big); true }
-                    AndroidKeyEvent.KEYCODE_DPAD_UP -> { selected = multiViewMove(selected, TileMove.UP, big); true }
-                    AndroidKeyEvent.KEYCODE_DPAD_DOWN -> { selected = multiViewMove(selected, TileMove.DOWN, big); true }
-                    AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER -> { picking = true; true }
+                if (picking) return@onKeyEvent false
+                val code = e.nativeKeyEvent.keyCode
+                if (code == AndroidKeyEvent.KEYCODE_DPAD_CENTER || code == AndroidKeyEvent.KEYCODE_ENTER) {
+                    when (okPress.onKey(e.nativeKeyEvent)) {
+                        app.tiviate.ui.components.KeyAction.Short -> picking = true
+                        app.tiviate.ui.components.KeyAction.Long -> if (!makeMain(selected)) picking = true
+                        app.tiviate.ui.components.KeyAction.None -> Unit
+                    }
+                    return@onKeyEvent true
+                }
+                if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (code) {
+                    AndroidKeyEvent.KEYCODE_DPAD_LEFT -> { selected = multiViewMove(selected, TileMove.LEFT, layout); true }
+                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> { selected = multiViewMove(selected, TileMove.RIGHT, layout); true }
+                    AndroidKeyEvent.KEYCODE_DPAD_UP -> { selected = multiViewMove(selected, TileMove.UP, layout); true }
+                    AndroidKeyEvent.KEYCODE_DPAD_DOWN -> { selected = multiViewMove(selected, TileMove.DOWN, layout); true }
                     else -> false
                 }
             }
@@ -179,9 +224,16 @@ fun MultiViewScreen() {
         @Composable
         fun tile(i: Int, modifier: Modifier) = Tile(
             choice = tiles[i], index = i, selected = i == selected, http = graph.http,
-            modifier = modifier.pointerInput(i) { detectTapGestures { if (selected == i) picking = true else selected = i } },
+            modifier = modifier.pointerInput(i) {
+                detectTapGestures(onDoubleTap = { makeMain(i) }, onLongPress = { makeMain(i) }) { if (selected == i) picking = true else selected = i }
+            },
         )
-        if (big) {
+        if (layout == MultiLayout.TWO) {
+            // Two side by side: tiles 2 and 3 stay closed (no players, no connections).
+            Row(Modifier.fillMaxSize().testTag("multiview_two")) {
+                for (i in 0 until 2) tile(i, Modifier.weight(1f).fillMaxSize())
+            }
+        } else if (big) {
             Row(Modifier.fillMaxSize().testTag("multiview_big")) {
                 tile(0, Modifier.weight(3f).fillMaxSize())
                 Column(Modifier.weight(1f).fillMaxSize()) { for (i in 1 until TILES) tile(i, Modifier.weight(1f).fillMaxWidth()) }
@@ -200,19 +252,52 @@ fun MultiViewScreen() {
         }
     }
     if (picking) {
-        val channels by produceState(emptyList<ChannelEntity>()) {
-            val pid = graph.settings.settings.first().activePlaylistId ?: return@produceState
-            value = graph.db.channels().allInPlaylist(pid).filter { !it.hidden }
+        // Reddit (Tiareid1): thousands of channels in one list, from which playlist? The list opens on all channels of
+        // the tile's playlist as before; Back goes up to that playlist's groups, then to the playlists.
+        var at by remember(selected) { mutableStateOf<PickAt?>(null) }
+        LaunchedEffect(selected) {
+            val pid = tiles[selected]?.picked?.playlistId ?: graph.settings.settings.first().activePlaylistId
+            at = pid?.let { graph.playlists.get(it) }?.let { PickAt.Channels(it, null) }
+        }
+        val playlists by produceState(emptyList<PlaylistEntity>()) { value = graph.playlists.playlists.first().filter { it.enabled } }
+        val list by produceState<List<Any>>(emptyList(), at) {
+            value = when (val a = at) {
+                null -> emptyList()
+                PickAt.Playlists -> playlists
+                is PickAt.Groups -> graph.channels.groups(a.playlist.id).first()
+                is PickAt.Channels -> if (a.group == null) graph.db.channels().allInPlaylist(a.playlist.id).filter { !it.hidden }
+                    else graph.channels.list(a.playlist.id, app.tiviate.data.Category.Group(a.group))
+            }
+        }
+        val channels = list.filterIsInstance<ChannelEntity>()
+        fun up() {
+            at = when (val a = at) {
+                is PickAt.Channels -> PickAt.Groups(a.playlist)
+                is PickAt.Groups -> if (playlists.size > 1) PickAt.Playlists else null
+                else -> null
+            }
+            if (at == null) { picking = false; root.requestFocusSafely() }
         }
         ChoiceDialog(
-            tf("Tile %d", selected + 1),
+            listOfNotNull(
+                tf("Tile %d", selected + 1),
+                (at as? PickAt.Groups)?.playlist?.name ?: (at as? PickAt.Channels)?.playlist?.name,
+                (at as? PickAt.Channels)?.let { it.group ?: t("All channels") },
+            ).joinToString(" · "),
             buildList {
-                // One big and three small: a small tile's channel can swap into the big one (an imd-tv idea).
+                // The layout from here too, not only in Settings: on the list the picker opens with.
+                val opening = at.let { it == null || it is PickAt.Channels && it.group == null }
+                fun layoutChoice(to: MultiLayout, label: String) = add(Choice(label, false) {
+                    graph.appScope.launch { graph.settings.update { it.copy(multiViewBig = to == MultiLayout.BIG, multiViewTwo = to == MultiLayout.TWO) } }
+                    if (to == MultiLayout.TWO && selected > 1) selected = 0
+                    picking = false
+                    root.requestFocusSafely()
+                })
+                if (opening && layout != MultiLayout.GRID) layoutChoice(MultiLayout.GRID, t("Four equal pictures"))
+                if (opening && layout != MultiLayout.BIG) layoutChoice(MultiLayout.BIG, t("One big picture and three small"))
+                if (opening && layout != MultiLayout.TWO) layoutChoice(MultiLayout.TWO, t("Two pictures side by side"))
                 if (big && selected != 0 && tiles[selected] != null) add(Choice(t("Make main picture"), false) {
-                    val small = tiles[selected]
-                    tiles[selected] = tiles[0]
-                    tiles[0] = small
-                    selected = 0
+                    makeMain(selected)
                     picking = false
                     root.requestFocusSafely()
                 })
@@ -220,6 +305,13 @@ fun MultiViewScreen() {
                     picks[selected]?.cancel()
                     tiles[selected] = null; picking = false; root.requestFocusSafely()
                 })
+                list.filterIsInstance<PlaylistEntity>().forEach { p -> add(Choice(p.name, p.id == tiles[selected]?.picked?.playlistId) { at = PickAt.Groups(p) }) }
+                (at as? PickAt.Groups)?.let { g ->
+                    add(Choice(t("All channels"), false) { at = PickAt.Channels(g.playlist, null) })
+                    list.filterIsInstance<app.tiviate.data.db.CategoryRow>().forEach { r ->
+                        add(Choice("${r.shownName} (${r.count})", r.name == tiles[selected]?.picked?.groupName) { at = PickAt.Channels(g.playlist, r.name) })
+                    }
+                }
                 channels.forEach { c ->
                     add(
                         Choice(c.name, c.id == tiles[selected]?.picked?.id) {
@@ -240,10 +332,18 @@ fun MultiViewScreen() {
             },
             empty = t("Loading channels…"),
             tag = "multiview_picker",
+            message = if (at is PickAt.Channels) t("Back: the groups, then your playlists") else null,
             onDismiss = { picking = false },
         )
-        BackHandler { picking = false; root.requestFocusSafely() }
+        BackHandler { up() }
     }
+}
+
+/** Where a tile's channel list is: the playlists, a playlist's groups, or a group's channels (null: all of them). */
+private sealed interface PickAt {
+    data object Playlists : PickAt
+    data class Groups(val playlist: PlaylistEntity) : PickAt
+    data class Channels(val playlist: PlaylistEntity, val group: String?) : PickAt
 }
 
 /** A tile's channel, the row whose stream it plays (null: none, its account has no free connection) and a note. */
@@ -338,7 +438,7 @@ private fun Tile(choice: TileChoice?, index: Int, selected: Boolean, http: OkHtt
 @OptIn(UnstableApi::class)
 private fun tilePlayer(context: Context, http: OkHttpClient, userAgent: String, channel: ChannelEntity): ExoPlayer {
     val network = OkHttpDataSource.Factory(http).setUserAgent(userAgent)
-        .setDefaultRequestProperties(buildMap { channel.referrer?.let { put("Referer", it) } })
+        .setDefaultRequestProperties(channel.requestHeaders())
     val selector = DefaultTrackSelector(context).apply { setParameters(buildUponParameters().setMaxVideoSize(1280, 720)) }
     val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, network))
     app.tiviate.player.DrmSupport.of(channel)?.let { spec -> val manager = app.tiviate.player.DrmSupport.sessionManager(spec, network); sources.setDrmSessionManagerProvider { manager } }

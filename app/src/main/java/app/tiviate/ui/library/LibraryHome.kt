@@ -1,5 +1,11 @@
 package app.tiviate.ui.library
 
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.sp
+import app.tiviate.ui.components.ListFocusRoom
 import app.tiviate.ui.components.roomForFocus
 import app.tiviate.ui.components.FocusRoom
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -98,6 +104,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
+/** The Movies or the Series tab, kept between visits; the phone's Movies and Series buttons pick it. */
+object LibraryTab {
+    var series by mutableStateOf(false)
+}
+
 /**
  * Movies & Series home: a large picture of one title at the top (it follows the highlighted poster; until then it
  * turns through recent titles), then rows: Continue watching, Recently added, My list, Favorites and one per group.
@@ -109,8 +120,11 @@ fun LibraryScreen() {
     val tv = LocalFormFactor.current == FormFactor.TV
     val phone = !tv && LocalFormFactor.current == FormFactor.PHONE
     val settings by graph.settings.screenSettings.collectAsStateWithLifecycle(AppSettings())
-    val pid = settings.activePlaylistId ?: return
-    var seriesTab by rememberSaveable { mutableStateOf(false) }
+    // The playlist in use, or the one beside it with the films (Reddit, n8th8n).
+    val shownPid by remember(settings.activePlaylistId) { graph.library.libraryPlaylist(settings.activePlaylistId) }.collectAsStateWithLifecycle(-1L)
+    // -1: not looked up yet; null: no playlist has films, so the one in use (its tabs say they're empty, and why).
+    val pid = (if (shownPid == -1L) return else shownPid) ?: settings.activePlaylistId ?: return
+    var seriesTab by LibraryTab::series
     var query by rememberSaveable { mutableStateOf("") }
     val search = query.trim()
     var heroImage by remember { mutableStateOf<String?>(null) }
@@ -145,16 +159,25 @@ fun LibraryScreen() {
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.weight(1f).padding(horizontal = Tokens.SafeMargin).padding(top = Tokens.SafeMargin), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (!phone) Text(t("Movies & Series"), modifier = Modifier.padding(end = 12.dp), style = TextStyle(color = Tokens.Text, fontSize = Tokens.HeadingSize, fontWeight = FontWeight.SemiBold))
+                    if (!phone) {
+                        Box(Modifier.size(46.dp).background(Tokens.Cyan.copy(alpha = 0.16f), androidx.compose.foundation.shape.RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+                            androidx.tv.material3.Icon(Icons.Rounded.Movie, contentDescription = null, tint = Tokens.Cyan, modifier = Modifier.size(24.dp))
+                        }
+                        Text(t("Movies & Series"), modifier = Modifier.padding(start = 4.dp, end = 12.dp), style = TextStyle(color = Tokens.Text, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.3).sp))
+                    }
                     // Left on the first tab led nowhere (a viewer's email): it opens the groups and the menu too.
                     val leftOpens = if (tv) Modifier.onPreviewKeyEvent { e ->
                         (e.type == KeyEventType.KeyDown && e.key == Key.DirectionLeft).also { if (it) openDrawer(fromTabs = true) }
                     } else Modifier
-                    Chip(t("Movies"), !seriesTab, "library_tab_movies", Modifier.focusRequester(first).then(leftOpens)) { seriesTab = false }
-                    Chip(t("Series"), seriesTab, "library_tab_series") { seriesTab = true }
+                    // Phones: the bottom bar's Movies and Series tabs pick the tab; the page says which it is.
+                    if (phone) Text(if (seriesTab) t("Series") else t("Movies"), modifier = Modifier.padding(top = 4.dp), style = TextStyle(color = Tokens.Text, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.4).sp))
+                    else {
+                        Chip(t("Movies"), !seriesTab, "library_tab_movies", Modifier.focusRequester(first).then(leftOpens)) { seriesTab = false }
+                        Chip(t("Series"), seriesTab, "library_tab_series") { seriesTab = true }
+                    }
                     if (!phone) {
                         Box(Modifier.weight(1f))
-                        Box(Modifier.width(320.dp)) { SearchField(query) { query = it } }
+                        Box(Modifier.width(340.dp)) { SearchField(query) { query = it } }
                     }
                 }
                 if (phone) SearchField(query) { query = it }
@@ -169,7 +192,7 @@ fun LibraryScreen() {
                     )
                 }
             }
-            if (phone) PhoneBottomBar(PhoneTab.LIBRARY)
+            if (phone) PhoneBottomBar(if (seriesTab) PhoneTab.SERIES else PhoneTab.LIBRARY)
         }
         if (drawer) LibraryDrawer(pid, seriesTab) { drawer = false }
         holding?.let { ResumeMenu(it, onRemove = { removing = it.progress.itemKey }) { holding = null } }
@@ -214,7 +237,7 @@ private fun LibraryDrawer(pid: Long, series: Boolean, onClose: () -> Unit) {
         FocusSurface(onClick = onClick, modifier = modifier.fillMaxWidth().testTag(tag), container = Color.Transparent, shape = Tokens.SmallShape, scale = 1.02f) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize))
-                count?.let { Text("$it", style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize)) }
+                count?.takeIf { settings.groupCounts }?.let { Text("$it", style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize)) }
             }
         }
     }
@@ -233,6 +256,8 @@ private fun LibraryDrawer(pid: Long, series: Boolean, onClose: () -> Unit) {
             onLibrary = onClose,
             onRecordings = { go(Screen.Recordings) },
             onSports = if (settings.showSports && (hasGuide || settings.sportsScores)) ({ go(Screen.Sports) }) else null,
+            onRadar = if (settings.showRadar && hasGuide) ({ go(Screen.Radar) }) else null,
+            onAssistant = { go(Screen.Assistant) },
             profileName = if (settings.profiles) profiles.firstOrNull { it.id == settings.activeProfileId }?.name ?: t("Profiles") else null,
             onProfile = { graph.askProfile.value = true },
             here = app.tiviate.ui.guide.RailItem.LIBRARY, focusFirst = null,
@@ -256,7 +281,7 @@ private fun LibraryDrawer(pid: Long, series: Boolean, onClose: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(if (series) t("Series") else t("Movies"), modifier = Modifier.padding(horizontal = 14.dp), style = TextStyle(color = Tokens.Text, fontSize = Tokens.HeadingSize, fontWeight = FontWeight.SemiBold))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = ListFocusRoom) {
                 item(key = "manage") {
                     Entry(t("Manage groups"), null, "library_drawer_manage") { onClose(); nav.push(Screen.ManageLibraryGroups(pid, series)) }
                 }
@@ -416,7 +441,7 @@ private fun HomeRows(
                     .focusRequester(rowsFocus)
                     .focusRestorer()
                     .focusGroup(),
-                verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+                verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
                 if (phone && shown != null) item(key = "hero") { Hero(pid, shown, filmDetails, Modifier.fillMaxWidth(), full = true) }
                 if (resumeHere.isNotEmpty()) item(key = "resume") { Box(Modifier.homeRow("resume")) { ResumeRow(pid, resumeHere, if (phone) 200.dp else card * 2.2f, onResumeHold) } }
                 if (top10.isNotEmpty()) item(key = "top10") { Box(Modifier.homeRow("top10")) { TitleRow(pid, t("Top 10 today"), "top10", top10, card, newEpisodes, highlight, ranked = true, showAll = null) } }
@@ -512,11 +537,51 @@ private fun Hero(pid: Long, shown: Any, filmDetails: Map<Long, XtreamDetails>, m
             nav.push(Screen.VodPlayer(graph.library.moviePlay(playlist, film, at)))
         }
     }
-    Column(modifier.fillMaxWidth(if (phone) 1f else 0.58f).testTag("library_hero"), verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)) {
-        if (phone) {
-            val image = when (shown) { is MovieEntity -> filmDetails[shown.streamId]?.backdrop; is SeriesEntity -> shown.backdrop; else -> null }
-            if (image != null) Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Tokens.Raised, Tokens.SmallShape)) { RemoteImage(image, Modifier.fillMaxSize()) }
+    if (phone) {
+        // Owner, 15 Dec ("when the carousel changes the whole screen shakes"; "the poster is cut"): a card of a fixed height,
+        // titles fading into each other inside it so the rows below never move; the poster whole on the left (filling the
+        // card cut posters off), the same picture darkened behind for atmosphere.
+        Box(modifier.fillMaxWidth().height(300.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(24.dp)).background(Tokens.Surface).testTag("library_hero")) {
+            Crossfade(shown, animationSpec = if (ThemeState.animations) tween(500) else snap(), label = "hero card") { item ->
+                val (name, parts, rating) = when (item) {
+                    is MovieEntity -> Triple(item.name, filmParts(filmDetails[item.streamId] ?: XtreamDetails()), filmDetails[item.streamId]?.rating ?: item.rating)
+                    is SeriesEntity -> Triple(item.name, seriesParts(item), item.rating)
+                    else -> Triple("", emptyList(), null)
+                }
+                val poster = when (item) { is MovieEntity -> item.poster; is SeriesEntity -> item.cover; else -> null }
+                val wide = when (item) { is MovieEntity -> filmDetails[item.streamId]?.backdrop; is SeriesEntity -> item.backdrop; else -> null }
+                val plot = when (item) { is MovieEntity -> filmDetails[item.streamId]?.plot; is SeriesEntity -> item.plot; else -> null }
+                Box(Modifier.fillMaxSize()) {
+                    RemoteImage(wide ?: poster, Modifier.fillMaxSize())
+                    Box(Modifier.fillMaxSize().background(Tokens.Background.copy(alpha = 0.72f)))
+                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to Tokens.Background.copy(alpha = 0.9f))))
+                    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Box(
+                                Modifier.fillMaxHeight().aspectRatio(2f / 3f).clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)).background(Tokens.Raised)
+                                    .border(1.dp, Tokens.Outline, androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(name.take(1), style = TextStyle(color = Tokens.TextSecondary, fontSize = 40.sp, fontWeight = FontWeight.Bold))
+                                RemoteImage(poster ?: wide, Modifier.fillMaxSize())
+                            }
+                            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom)) {
+                                Text(name, maxLines = 3, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Text, fontSize = 22.sp, lineHeight = 26.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.2).sp))
+                                MetaLine(parts.take(2), rating)
+                                plot?.takeIf { it.isNotBlank() }?.let { Text(it, maxLines = 3, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize, lineHeight = 17.sp)) }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ActionButton(t("Watch now"), ::watch, Modifier.weight(1f), primary = true, tag = "hero_play", icon = Icons.Rounded.PlayArrow)
+                            ActionButton(t("More info"), ::details, Modifier.weight(1f), tag = "hero_info", icon = Icons.Rounded.Info)
+                        }
+                    }
+                }
+            }
         }
+        return
+    }
+    Column(modifier.fillMaxWidth(0.58f).testTag("library_hero"), verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)) {
         when (shown) {
             is MovieEntity -> {
                 val d = filmDetails[shown.streamId] ?: XtreamDetails()
@@ -538,8 +603,16 @@ private fun TitleRow(
     showAll: (() -> Unit)?,
 ) {
     val nav = LocalNavigator.current
+    // Phones: "Show all ›" at the end of the row's name, as phone apps have it; a pill under every short row left the page
+    // full of gaps and repeated buttons (TV keeps the pill: Up and Down go through it).
+    val phone = LocalFormFactor.current == FormFactor.PHONE
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(name, style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize, fontWeight = FontWeight.SemiBold))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold))
+            if (phone && showAll != null) FocusSurface(onClick = showAll, modifier = Modifier.testTag("library_all_$key"), container = Color.Transparent, shape = Tokens.PillShape, scale = 1f) {
+                Text(t("Show all") + "  ›", Modifier.padding(horizontal = 10.dp, vertical = 8.dp), style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.CaptionSize, fontWeight = FontWeight.SemiBold))
+            }
+        }
         LazyRow(Modifier.roomForFocus().testTag("library_row_$key"), contentPadding = FocusRoom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             itemsIndexed(titles, key = { _, it -> if (it is MovieEntity) "m${it.streamId}" else "s${(it as SeriesEntity).seriesId}" }) { i, item ->
                 val tag = "library_row_${key}_item_$i"
@@ -553,7 +626,7 @@ private fun TitleRow(
                     ) { nav.push(Screen.SeriesDetails(pid, item.seriesId)) }
                 }
             }
-            if (showAll != null && titles.size >= 20) item(key = "all") {
+            if (!phone && showAll != null && titles.size >= 20) item(key = "all") {
                 FocusSurface(onClick = showAll, modifier = Modifier.width(card).aspectRatio(2f / 3f).testTag("library_all_$key"), shape = Tokens.SmallShape, scale = 1.05f) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(t("Show all"), style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.CaptionSize, fontWeight = FontWeight.SemiBold))
@@ -561,7 +634,7 @@ private fun TitleRow(
                 }
             }
         }
-        if (showAll != null && titles.size < 20) {
+        if (!phone && showAll != null && titles.size < 20) {
             // Few titles: the row shows them all, so "Show all" is only the group's grid (with its chips).
             FocusSurface(onClick = showAll, modifier = Modifier.testTag("library_all_$key"), shape = Tokens.PillShape, scale = 1.04f) {
                 Text(t("Show all"), Modifier.padding(horizontal = 14.dp, vertical = 6.dp), style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize))
@@ -583,11 +656,13 @@ private fun ResumeRow(pid: Long, resume: List<Resume>, cardWidth: Dp, onHold: (R
         scope.launch {
             val playlist = graph.playlists.get(pid) ?: return@launch
             val movie = graph.db.vod().movie(pid, streamId) ?: return@launch
+            // A locked group's film goes by its details, which ask for the PIN.
+            if (!graph.player.unlocked.value && app.tiviate.data.Parental.libraryLocked(graph.settings.latest, pid, false, movie.category)) { nav.push(Screen.MovieDetails(pid, streamId)); return@launch }
             nav.push(Screen.VodPlayer(graph.library.moviePlay(playlist, movie, p.positionMs)))
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(t("Continue watching"), style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize, fontWeight = FontWeight.SemiBold))
+        Text(t("Continue watching"), style = TextStyle(color = Tokens.Text, fontSize = 17.sp, fontWeight = FontWeight.Bold))
         LazyRow(Modifier.roomForFocus(), contentPadding = FocusRoom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             itemsIndexed(resume, key = { _, r -> r.progress.itemKey }) { i, r ->
                 val p = r.progress
@@ -596,7 +671,7 @@ private fun ResumeRow(pid: Long, resume: List<Resume>, cardWidth: Dp, onHold: (R
                     onClick = { if (next != null) nav.push(Screen.VodPlayer(next)) else open(p) },
                     modifier = Modifier.width(cardWidth).testTag(if (next != null) "library_next_$i" else "library_resume_$i"),
                     onLongClick = { onHold(r) },
-                    shape = Tokens.SmallShape,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
                 ) {
                     Column {
                         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Tokens.Raised)) { RemoteImage(next?.poster ?: p.poster, Modifier.fillMaxSize()) }

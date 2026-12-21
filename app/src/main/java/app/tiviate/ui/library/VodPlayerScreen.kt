@@ -67,6 +67,7 @@ import app.tiviate.ui.player.Choice
 import app.tiviate.ui.player.ChoiceDialog
 import app.tiviate.ui.player.SeekBar
 import app.tiviate.ui.player.VideoSlot
+import app.tiviate.ui.player.sideSwipes
 import app.tiviate.ui.player.focusSoon
 import app.tiviate.ui.t
 import app.tiviate.ui.tf
@@ -193,6 +194,9 @@ fun VodPlayerScreen(item: VodPlay) {
     LaunchedEffect(toButtons) { if (toButtons > 0) focusSoon(pause) }
     LaunchedEffect(item) { focusSoon(root) } // per item: the next episode comes on in this same screen
     BackHandler(enabled = picker == null) { nav.back() }
+    // Brightness and volume swipes, as on live TV (sofiane, 11 Dec).
+    var sideLevel by remember { mutableStateOf<Pair<Int, Float>?>(null) }
+    LaunchedEffect(sideLevel) { if (sideLevel != null) { kotlinx.coroutines.delay(900); sideLevel = null } }
 
     Box(
         Modifier.fillMaxSize().testTag("vod_player")
@@ -216,9 +220,11 @@ fun VodPlayerScreen(item: VodPlay) {
                 }
             }
             .focusable()
-            .pointerInput(Unit) { detectTapGestures { controls = !controls; touched() } },
+            .pointerInput(Unit) { detectTapGestures { controls = !controls; touched() } }
+            .sideSwipes(settings.touchSideGestures, onLevel = { sideLevel = it; touched() }),
     ) {
-        VideoSlot(settings.displayMode, settings.zoomPercent, Modifier.fillMaxSize())
+        VideoSlot(settings.displayModeFor(VOD_DISPLAY), settings.zoomPercent, Modifier.fillMaxSize())
+        sideLevel?.let { (zone, level) -> app.tiviate.ui.player.SideLevelIndicator(zone, level, Modifier.align(if (zone < 0) Alignment.CenterStart else Alignment.CenterEnd).padding(horizontal = 48.dp).testTag("vod_side_level")) }
         when {
             playback.issue != null -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(t(playback.issue!!.title), style = TextStyle(color = Tokens.Text, fontSize = Tokens.BodySize))
@@ -236,7 +242,10 @@ fun VodPlayerScreen(item: VodPlay) {
                     ActionButton(if (playback.isPaused) t("Play") else t("Pause"), { engine.togglePause(); touched() }, Modifier.focusRequester(pause), primary = true, tag = "vod_pause")
                     ActionButton(t("Audio"), { picker = "audio" }, tag = "vod_audio")
                     ActionButton(t("Subtitles"), { picker = "subtitles" }, tag = "vod_subtitles")
+                    ActionButton(t("Display"), { picker = "display" }, tag = "vod_display")
                     if (settings.filmSpeed) ActionButton(tf("Speed %s", speedLabel(engine.speed)), { picker = "speed" }, tag = "vod_speed")
+                    // Any episode of the series, without leaving the player.
+                    if (item.seriesId != null) ActionButton(t("Episodes"), { picker = "episodes" }, tag = "vod_episodes")
                     if (item.seriesId != null) {
                         ActionButton(t("Intro ends here"), {
                             engine.seekInfo()?.positionMs?.let { at -> introEnd = at; rememberChoice { it.copy(introEndMs = at) } }
@@ -267,6 +276,31 @@ fun VodPlayerScreen(item: VodPlay) {
                     engine.textTracks().firstOrNull { it.label.contains(ONLINE_LABEL) && !it.selected }?.let(engine::selectText)
                 }
             }
+            "episodes" -> {
+                val all by androidx.compose.runtime.produceState<List<VodPlay>?>(null, item) { value = runCatching { graph.library.episodesOf(item) }.getOrDefault(emptyList()) }
+                ChoiceDialog(
+                    t("Episodes"),
+                    all.orEmpty().map { e ->
+                        Choice(e.title.removePrefix("${e.seriesName} · "), e.itemKey == item.itemKey) {
+                            picker = null
+                            if (e.itemKey != item.itemKey) { nav.back(); nav.push(Screen.VodPlayer(e)) }
+                        }
+                    },
+                    empty = if (all == null) t("Loading episodes…") else t("The episodes couldn't be loaded."),
+                    tag = "vod_episodes_picker", onDismiss = { picker = null },
+                )
+            }
+            // Reddit (n8th8n): a 4K show played stretched and the film player had no way to fix it.
+            "display" -> ChoiceDialog(
+                t("Display"),
+                app.tiviate.data.DisplayMode.entries.map { m ->
+                    Choice(m.label, m == settings.displayModeFor(VOD_DISPLAY)) {
+                        graph.appScope.launch { graph.settings.update { s -> s.copy(channelDisplayModes = s.channelDisplayModes + (VOD_DISPLAY to m)) } }
+                        picker = null; touched()
+                    }
+                },
+                tag = "vod_display_picker", onDismiss = { picker = null },
+            )
             "speed" -> ChoiceDialog(
                 t("Speed"),
                 SPEEDS.map { v -> Choice(speedLabel(v), v == engine.speed) { engine.setSpeed(v); picker = null; touched() } },
@@ -293,11 +327,11 @@ fun VodPlayerScreen(item: VodPlay) {
 /** How a subtitle file from the internet is named in the subtitles list (and found again). */
 private const val ONLINE_LABEL = "OpenSubtitles"
 
-/** Settings → Playback → "Speed button for films": the choices. */
-private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+/** Settings → Playback → "Speed button for films", and an archive programme's Speed: the choices (1.1–1.2 like YouTube, a viewer's email). */
+internal val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.1f, 1.15f, 1.2f, 1.25f, 1.5f, 2f)
 
 /** "1×", "1.5×" ("1,5×" where a comma is the decimal mark). */
-private fun speedLabel(speed: Float): String = java.text.NumberFormat.getInstance().format(speed.toDouble()) + "×"
+internal fun speedLabel(speed: Float): String = java.text.NumberFormat.getInstance().format(speed.toDouble()) + "×"
 
 /** Subtitles for this film or episode from OpenSubtitles, in the viewer's language first; [onChosen] gets the downloaded file. */
 @Composable
@@ -336,3 +370,6 @@ private fun OnlineSubtitles(item: VodPlay, onDone: () -> Unit, onChosen: (File, 
 /** The player is used on the main thread only; a database read inside an effect may resume elsewhere (it did in tests). */
 private suspend fun onMain(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate, block)
+
+/** Films and episodes keep their own display mode, apart from live channels' (stored with them, under this key). */
+private const val VOD_DISPLAY = "vod"

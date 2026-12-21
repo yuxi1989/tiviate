@@ -113,6 +113,8 @@ class EpgSyncer(
         val idOnly = idOnlyMatch()
         relinked.forEach { EpgLinker(db, clock, loose, idOnly).relink(it) }
         db.epg().deleteEndedBefore(clock() - pastMs, clock() - archiveMs)
+        // Discussion #50: a refresh writes the whole guide again; the database's write-ahead log stays that big unless cut back.
+        runCatching { db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").close() }
         return EpgSyncResult(total, ok, failed)
     }
 
@@ -128,7 +130,7 @@ class EpgSyncer(
         val url = playlist.epgUrl?.takeIf { it.isNotBlank() } ?: playlist.detectedEpgUrl ?: return
         val existing = db.epg().autoSource(playlist.id)
         if (existing == null) {
-            db.epg().insertSource(EpgSourceEntity(url = url, name = "${playlist.name} guide", origin = EpgOrigin.AUTO, playlistId = playlist.id))
+            db.epg().insertSource(EpgSourceEntity(url = url, name = playlist.name.let { if (it.endsWith("guide", ignoreCase = true)) it else "$it guide" }, origin = EpgOrigin.AUTO, playlistId = playlist.id))
         } else if (existing.url != url) {
             db.epg().updateSource(existing.copy(url = url))
         }
@@ -146,6 +148,12 @@ class EpgSyncer(
         }
     }
 
+    /**
+     * Guides over HTTP/1.1: a big .xml.gz behind a CDN had its HTTP/2 stream reset part way ("stream was reset:
+     * PROTOCOL_ERROR", GitHub #163) while plain http:// (always HTTP/1.1) loaded it whole. One file gains nothing from HTTP/2.
+     */
+    private val guideHttp: OkHttpClient by lazy { http.newBuilder().protocols(listOf(okhttp3.Protocol.HTTP_1_1)).build() }
+
     private suspend fun syncSource(source: EpgSourceEntity, userAgent: String?, wanted: WantedChannels, pastMs: Long, archiveMs: Long, onProgress: (Int) -> Unit): Int {
         val generation = source.activeGeneration + 1
         db.epg().deleteGeneration(source.id, generation)
@@ -156,9 +164,14 @@ class EpgSyncer(
         // A playlist may list several guide links (comma-separated): each is read, one that fails doesn't stop the rest.
         val links = source.url.split(',').map { it.trim() }.filter { it.isNotEmpty() }
         var failure: Exception? = null
-        for (link in links) {
+        // GitHub #130 (TCL, Android 9): a 580,000-programme guide read at the screen's own priority made garbage faster than
+        // the collector freed it, and the UI thread waited on it: the remote stopped answering until the guide was in.
+        val tid = android.os.Process.myTid()
+        val priority = android.os.Process.getThreadPriority(tid)
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+        try { for (link in links) {
             try {
-                http.getOrThrow(link, userAgent, "Guide").use { response ->
+                guideHttp.getOrThrow(link, userAgent, "Guide").use { response ->
                     XmltvParser(newPullParser, windowStartMs = now - archiveMs, windowEndMs = now + futureMs)
                         .parse(Decompress.wrap(counted(response.body.byteStream(), response.body.contentLength())), handler)
                 }
@@ -169,8 +182,16 @@ class EpgSyncer(
                 if (links.size == 1) throw e
                 failure = e
             }
+        } } finally {
+            android.os.Process.setThreadPriority(tid, priority)
         }
         handler.flush()
+        // Its playlist was deleted while the guide loaded (GitHub #90): what was written goes too.
+        if (db.epg().source(source.id) == null) {
+            db.epg().deleteProgrammes(source.id)
+            db.epg().deleteChannels(source.id)
+            return 0
+        }
         if (handler.channels.isEmpty()) throw failure ?: SyncException("Guide has no channels — is this an XMLTV file?")
 
         // A link that failed this time keeps its guide channels (so channels stay linked) and their programmes.
@@ -229,6 +250,7 @@ class EpgSyncer(
                 iconUrl = p.iconUrl,
                 episode = p.episode,
                 generation = generation,
+                isNew = p.isNew,
             )
             count++
             if (buffer.size >= BATCH) flush()
@@ -241,15 +263,16 @@ class EpgSyncer(
 
         fun flush() {
             if (buffer.isEmpty()) return
-            db.epg().insertProgrammesBlocking(ArrayList(buffer))
+            db.epg().insertProgrammesBlocking(buffer)
             buffer.clear()
             onProgress(count)
+            Thread.sleep(BATCH_PAUSE_MS) // the collector catches up between batches (#130): ~12 s over 580,000 programmes
         }
     }
 
     /** O(1) "does any playlist channel correspond to this guide channel?" checks. */
     private class WantedChannels(private val tvgIds: Set<String>, private val names: Set<String>) {
-        fun hasTvgId(id: String) = id.lowercase() in tvgIds
+        fun hasTvgId(id: String) = id.lowercase().let { it in tvgIds || (EpgMatcher.feedless(it) ?: it) in tvgIds }
         fun matches(c: XmltvChannel) = hasTvgId(c.id) || c.displayNames.any { NameNormalizer.guideKey(it) in names }
 
         companion object {
@@ -257,7 +280,8 @@ class EpgSyncer(
                 val ids = HashSet<String>()
                 val names = HashSet<String>()
                 for ((tvgId, tvgName, name) in rows) {
-                    tvgId?.takeIf { it.isNotBlank() }?.let { ids += it.trim().lowercase() }
+                    // GitHub #114: "arte.de@SD" also wants the guide's "ARTE.de".
+                    tvgId?.takeIf { it.isNotBlank() }?.trim()?.lowercase()?.let { ids += it; EpgMatcher.feedless(it)?.let(ids::add) }
                     tvgName?.let { NameNormalizer.guideKey(it).takeIf(String::isNotEmpty)?.let(names::add) }
                     NameNormalizer.guideKey(name).takeIf(String::isNotEmpty)?.let(names::add)
                 }
@@ -269,6 +293,7 @@ class EpgSyncer(
     companion object {
         const val DAY = 86_400_000L
         private const val BATCH = 500
+        private const val BATCH_PAUSE_MS = 10L
         /** The guide's error while the device's clock isn't set (Settings shows it translated). */
         const val CLOCK_WRONG = "This device's date is wrong, so the guide wasn't updated. Set the date and time in the device's settings."
         // shortcut: a fixed date before this release; a clock earlier than it is unset. Move it on in a later release if needed.

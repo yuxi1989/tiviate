@@ -42,6 +42,8 @@ data class PlaylistEntity(
     val nameSuffixes: String? = null,
     /** Xtream: the server's time zone (its catch-up links use local time); null = UTC. */
     val serverTimezone: String? = null,
+    /** Xtream: the provider's other addresses ("b.tv:8080, c.tv"), tried when the server doesn't answer. */
+    val xtreamBackupServers: String? = null,
 )
 
 /** Playlists with the same Xtream login share one provider account (one connection limit). */
@@ -97,7 +99,13 @@ data class ChannelEntity(
     val manifestType: String? = null,
     /** The viewer's own number for it (0.7.4, an imd-tv idea); syncs then keep [number]. */
     val ownNumber: Int? = null,
-)
+    /** Other request headers from the playlist (`#EXTHTTP`, `link|Cookie=…`), see [app.tiviate.core.m3u.StoredHeaders]. */
+    val headers: String? = null,
+) {
+    /** What every request for this channel's stream sends, besides its User-Agent. */
+    fun requestHeaders(): Map<String, String> =
+        app.tiviate.core.m3u.StoredHeaders.decode(headers) + listOfNotNull(referrer?.let { "Referer" to it })
+}
 
 /** unicode61: Cyrillic, Greek and accented names match whatever the case typed (GitHub #32). */
 @Fts4(contentEntity = ChannelEntity::class, tokenizer = FtsOptions.TOKENIZER_UNICODE61)
@@ -105,7 +113,14 @@ data class ChannelEntity(
 data class ChannelFts(val name: String)
 
 @Entity(tableName = "favorite", primaryKeys = ["playlistId", "stableKey"])
-data class FavoriteEntity(val playlistId: Long, val stableKey: String, val addedAt: Long, @ColumnInfo(defaultValue = "0") val position: Int = 0)
+data class FavoriteEntity(
+    val playlistId: Long,
+    val stableKey: String,
+    val addedAt: Long,
+    @ColumnInfo(defaultValue = "0") val position: Int = 0,
+    /** Its place in Global favorites, arranged across playlists (Juan Carlos); null until the viewer arranges them. */
+    val globalPosition: Int? = null,
+)
 
 /** Viewer choices for a provider group: hidden, position in the groups list, own name. */
 @Entity(tableName = "group_pref", primaryKeys = ["playlistId", "name"])
@@ -181,6 +196,8 @@ data class ProgrammeEntity(
     val iconUrl: String? = null,
     val episode: String? = null,
     val generation: Int,
+    /** The guide's `<new/>`: a first showing, marked "New". */
+    @ColumnInfo(defaultValue = "0") val isNew: Boolean = false,
 )
 
 data class CategoryRow(

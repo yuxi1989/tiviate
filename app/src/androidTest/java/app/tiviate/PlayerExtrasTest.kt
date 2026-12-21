@@ -109,6 +109,47 @@ class PlayerExtrasTest {
         rule.waitUntil(5_000) { current() == "Beacon Sports" }
     }
 
+    /** Reddit (Fickle_Orange_1787): Settings → "Show video and sound details" off hides the resolution and sound badges. */
+    @Test
+    fun theInfoBarsStreamDetailsCanBeHidden() {
+        launch()
+        Remote.press(KeyEvent.KEYCODE_INFO)
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("zap_banner") && rule.onAllNodesWithTagExists("stream_badges") }
+        runBlocking { graph.settings.update { it.copy(showStreamBadges = false) } }
+        rule.waitUntil(3_000) { !rule.onAllNodesWithTagExists("stream_badges") }
+        assertTrue("the info bar stays", rule.onAllNodesWithTagExists("zap_banner"))
+    }
+
+    /** Reddit (Academic-Chance4660): the info bar on solid black instead of a fade over the picture. */
+    @Test
+    fun theInfoBarCanBeSolidBlack() {
+        launch()
+        runBlocking { graph.settings.update { it.copy(solidInfoBar = true) } }
+        rule.waitUntil(3_000) { app.tiviate.ui.theme.ThemeState.solidInfoBar }
+        Remote.press(KeyEvent.KEYCODE_INFO)
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("zap_banner") }
+        rule.waitForIdle()
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("screencap -p /sdcard/tiviate-solid-infobar.png").close()
+        Thread.sleep(800)
+    }
+
+    /** Reddit (Tokyotree, 17 Dec): the default info bar is dark behind all its text; the guide's times and past shows readable. Screenshots to look at. */
+    @Test
+    fun theDefaultInfoBarAndGuideAreReadable() {
+        launch()
+        Remote.press(KeyEvent.KEYCODE_INFO)
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("zap_banner") }
+        rule.waitForIdle()
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("screencap -p /sdcard/tiviate-infobar.png").close()
+        Thread.sleep(800)
+        Remote.back()
+        Remote.right()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("guide_screen") }
+        Thread.sleep(1_500)
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("screencap -p /sdcard/tiviate-guide-colours.png").close()
+        Thread.sleep(800)
+    }
+
     @Test
     fun peekFromTheInfoBarOnlySwitchesOnOk() {
         launch()

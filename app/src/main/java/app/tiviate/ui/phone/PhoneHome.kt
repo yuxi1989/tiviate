@@ -1,5 +1,6 @@
 package app.tiviate.ui.phone
 
+import androidx.compose.foundation.layout.isImeVisible
 import android.app.Activity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Tune
@@ -96,6 +98,7 @@ fun PhoneHome() {
     val customGroups by vm.customGroups.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
     val settings by graph.settings.screenSettings.collectAsStateWithLifecycle(AppSettings())
+    val showCatchup = app.tiviate.ui.guide.rememberShowCatchup(playlist?.id, settings.showCatchupGroup)
     FollowCustomGroup(category, customGroups) { vm.selectCategory(it) }
     val channels = vm.channels.collectAsLazyPagingItems()
     val now = rememberNow()
@@ -146,6 +149,8 @@ fun PhoneHome() {
                     RoundButton(Icons.Rounded.SkipPrevious, t("Previous channel")) { touched(); vm.zap(forward = false) }
                     RoundButton(if (playback.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, if (playback.isPaused) t("Play") else t("Pause")) { touched(); vm.togglePause() }
                     RoundButton(Icons.Rounded.SkipNext, t("Next channel")) { touched(); vm.zap(forward = true) }
+                    // GitHub #87: a frozen stream starts again without zapping away and back.
+                    RoundButton(Icons.Rounded.Refresh, t("Reload")) { touched(); graph.player.retry() }
                     RoundButton(Icons.Rounded.Tune, t("Options")) {
                         // The full player options (audio, subtitles, display, zoom, sleep…) as on TV, in fullscreen.
                         vm.open(app.tiviate.ui.player.Overlay.Options)
@@ -153,29 +158,73 @@ fun PhoneHome() {
                     }
                     RoundButton(Icons.Rounded.Fullscreen, t("Fullscreen")) { fullscreen() }
                 }
-                // Films and rewindable live channels: the seek bar along the bottom of the video.
-                app.tiviate.ui.player.SeekBar(graph.player.engine, Modifier.align(Alignment.BottomCenter).padding(horizontal = 8.dp), onUse = ::touched)
+                // Films and rewindable live channels: the seek bar along the bottom of the video. From the archive, its
+                // Live button plays the channel live again (Sofiane: Go to Live on the progress bar).
+                val archived by graph.player.catchup.collectAsStateWithLifecycle()
+                app.tiviate.ui.player.SeekBar(
+                    graph.player.engine, Modifier.align(Alignment.BottomCenter).padding(horizontal = 8.dp), onUse = ::touched,
+                    span = archived?.let { it.startMs to it.stopMs },
+                    onLive = { current?.let { graph.player.tune(it, playlist?.userAgent) } },
+                )
             }
         }
 
         // ---- What's on ----
-        NowStrip(vm, now)
+        NowStrip(vm, now, source = if (settings.showPlaylistAndGroup) playlist?.name else null, descriptions = settings.guideDescriptions)
 
         // ---- Below the video: the channels, this channel's programmes or the guide (the video keeps playing) ----
         val view = PhoneHomeView.current
-        ViewChips(view, guide = settings.guideScreen)
-        if (view == PhoneView.GUIDE) {
+        // The playlist above the three views, for all of them (it was a chip among the groups, on Channels only).
+        var pickingPlaylist by remember { mutableStateOf(false) }
+        if (pickingPlaylist) PlaylistPicker(playlists, playlist?.id, { vm.switchPlaylist(it.id) }) { pickingPlaylist = false }
+
+        // Channel search in place (the search icon at the end of the row): results replace the list, the video plays on.
+        var searching by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+        fun closeSearch() { searching = false; query = "" }
+        androidx.activity.compose.BackHandler(enabled = searching) { closeSearch() }
+        val switcher: (@Composable () -> Unit)? = if (playlists.count { it.enabled } > 1) ({ PlaylistSwitcher(playlist?.name ?: t("Playlists")) { pickingPlaylist = true } }) else null
+        if (searching) ChannelSearchBar(query, { query = it }, ::closeSearch) else ViewChips(view, guide = settings.guideScreen, leading = switcher) { searching = true }
+        if (searching) {
+            val q = query.trim()
+            val found by androidx.compose.runtime.produceState(emptyList<app.tiviate.data.db.ChannelEntity>(), q, playlist?.id) {
+                kotlinx.coroutines.delay(200) // not a query per key
+                value = playlist?.id?.takeIf { q.isNotEmpty() }?.let { graph.channels.searchChannels(it, q, settings.searchFavoritesFirst) }.orEmpty()
+            }
+            LaunchedEffect(found) { vm.loadNowNext(found.mapNotNull { it.epgRef }) }
+            Box(Modifier.weight(1f).fillMaxWidth().background(Tokens.Background)) {
+                if (q.isNotEmpty() && found.isEmpty()) Text(
+                    tf("Nothing found for “%s”", q), modifier = Modifier.align(Alignment.TopCenter).padding(24.dp).testTag("phone_channel_search_none"),
+                    style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.BodySize),
+                )
+                LazyColumn(Modifier.fillMaxSize().testTag("phone_channel_search_results"), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                    items(found.size, key = { found[it].id }) { i ->
+                        val ch = found[i]
+                        ChannelRow(
+                            channel = ch, isPlaying = ch.stableKey == current?.stableKey, isFavorite = ch.stableKey in favorites,
+                            info = ch.epgRef?.let { vm.nowNext[it] }, now = now, showNumber = settings.showChannelNumbers,
+                            modifier = Modifier.testTag("phone_channel_found_$i"),
+                            onClick = { if (ch.stableKey == current?.stableKey && playback.channelKey != null) fullscreen() else vm.tune(ch) },
+                            onLongClick = { sheet = SheetTarget(ch.playlistId, ch, category) },
+                            onLogoClick = { closeSearch(); PhoneHomeView.showProgrammes(ch) },
+                        )
+                    }
+                }
+            }
+        } else if (view == PhoneView.GUIDE) {
             PhoneGuide(Modifier.weight(1f).fillMaxWidth(), embedded = true)
         } else if (view == PhoneView.PROGRAMMES) {
             ThisChannel(vm, PhoneHomeView.programmesOf ?: current, current, playlist, settings, now, Modifier.weight(1f).fillMaxWidth())
         } else {
         GroupChips(
-            entries = remember(groups, playlists, playlist?.id, customGroups, settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, settings.favoritesOnly, settings.showCatchupGroup) {
-                groupEntries(groups, playlists, playlist?.id, customGroups, settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, settings.favoritesOnly, settings.showCatchupGroup)
+            all = remember(groups, playlists, playlist?.id, customGroups, settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, settings.favoritesOnly, showCatchup, settings.allPlaylistsChannels) {
+                groupEntries(groups, playlists, playlist?.id, customGroups, settings.showAllChannels, settings.showFavoritesGroup, settings.showRecentGroup, settings.favoritesOnly, showCatchup, allPlaylistsChannels = settings.allPlaylistsChannels)
             },
             selected = category,
             onPick = { vm.selectCategory(it) },
             onSwitch = { vm.switchPlaylist(it.id) },
+            sections = settings.playlistSections, playlists = playlists, activeId = playlist?.id,
+            playlistsElsewhere = true,
         )
         val listState = rememberLazyListState()
         LaunchedEffect(listState, channels) {
@@ -243,7 +292,10 @@ fun PhoneHome() {
             }
         }
         }
-        PhoneBottomBar(if (view == PhoneView.GUIDE) PhoneTab.GUIDE else PhoneTab.LIVE, onHome = true)
+        // Typing a channel's name: the keyboard's room goes to the results, not to the tabs riding up on it.
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        val typing = searching && androidx.compose.foundation.layout.WindowInsets.isImeVisible
+        if (!typing) PhoneBottomBar(if (view == PhoneView.GUIDE) PhoneTab.GUIDE else PhoneTab.LIVE, onHome = true)
     }
     sheet?.let { s -> ChannelSheet(s, onClose = { sheet = null }, onMessage = vm::showToast, onProgrammes = s.channel?.let { c -> { PhoneHomeView.showProgrammes(c) } }) }
     toast?.let { Toast(it) }
@@ -275,10 +327,12 @@ private fun ThisChannel(
                 if (other) app.tiviate.ui.components.ActionButton(t("Watch"), { vm.tune(channel) }, tag = "phone_programmes_watch")
             }
         }
-        app.tiviate.ui.guide.ChannelProgrammes(channel, programmes, now, selected = null, state = state, guessCatchup = settings.catchupGuess, modifier = Modifier.weight(1f).fillMaxWidth()) { p ->
+        app.tiviate.ui.guide.ChannelProgrammes(channel, programmes, now, selected = null, state = state, guessCatchup = settings.catchupGuess, descriptions = settings.guideDescriptions, modifier = Modifier.weight(1f).fillMaxWidth()) { p ->
             val nowMs = System.currentTimeMillis()
-            // What's on now plays at once; the others show their card.
-            if (channel != null && p.startMs <= nowMs && nowMs < p.stopMs) { if (other || graph.player.catchup.value != null) vm.tune(channel) } else details = app.tiviate.ui.guide.FocusBlock(p.startMs, p.stopMs, p)
+            // What's on now on another channel (or after catch-up) plays at once; everything else, the programme
+            // already playing included, shows its card with the description (GitHub #72).
+            if (channel != null && p.startMs <= nowMs && nowMs < p.stopMs && (other || graph.player.catchup.value != null)) vm.tune(channel)
+            else details = app.tiviate.ui.guide.FocusBlock(p.startMs, p.stopMs, p)
         }
     }
     val ch = channel ?: return
@@ -291,9 +345,12 @@ private fun ThisChannel(
     }
 }
 
-/** The playing channel and its programme, with time left. */
+/**
+ * The playing channel and its programme, with time left. [source]: the playlist's name with "Show playlist and group name"
+ * on (Reddit: phones never showed that line); the group follows.
+ */
 @Composable
-private fun NowStrip(vm: PlayerViewModel, now: Long) {
+private fun NowStrip(vm: PlayerViewModel, now: Long, source: String? = null, descriptions: Boolean = false) {
     val current by vm.current.collectAsStateWithLifecycle()
     val ch = current
     LaunchedEffect(ch?.epgRef) { ch?.epgRef?.let { vm.loadNowNext(listOf(it)) } }
@@ -303,13 +360,27 @@ private fun NowStrip(vm: PlayerViewModel, now: Long) {
             return@Column
         }
         val p = ch.epgRef?.let { vm.nowNext[it] }?.now
+        // GitHub #229: from the archive, the programme being watched, not the one on air now.
+        val archived by LocalGraph.current.player.catchup.collectAsStateWithLifecycle()
         Text(ch.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Cyan, fontSize = Tokens.CaptionSize, fontWeight = FontWeight.SemiBold))
+        source?.let { listOfNotNull(it, ch.groupName).joinToString("  ·  ") }?.let {
+            Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("phone_now_source"), style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize))
+        }
+        archived?.let { a ->
+            Text(a.title ?: t("Catch-up"), maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Text, fontSize = Tokens.HeadingSize, fontWeight = FontWeight.SemiBold))
+            Text(t("Catch-up") + "  ·  ${formatTime(a.startMs)} – ${formatTime(a.stopMs)}", style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize))
+            return@Column
+        }
         Text(p?.title ?: t("No programme information"), maxLines = 1, overflow = TextOverflow.Ellipsis, style = TextStyle(color = Tokens.Text, fontSize = Tokens.HeadingSize, fontWeight = FontWeight.SemiBold))
         if (p != null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("${formatTime(p.startMs)} – ${formatTime(p.stopMs)}", style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize))
                 ProgressLine(progressOf(p.startMs, p.stopMs, now), Modifier.weight(1f))
                 Text(tf("%d min left", minutesLeft(p.stopMs, now)), style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize))
+            }
+            // GitHub #146 (trmdi): phones showed a description only in a programme's details; the TV shows it under the list.
+            if (descriptions) p.description?.takeIf { it.isNotBlank() }?.let {
+                Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("phone_now_description"), style = TextStyle(color = Tokens.TextSecondary, fontSize = Tokens.CaptionSize))
             }
         }
     }

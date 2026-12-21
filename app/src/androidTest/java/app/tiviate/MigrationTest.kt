@@ -20,6 +20,46 @@ class MigrationTest {
     @get:Rule
     val helper = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), TiviateDatabase::class.java)
 
+    /** v11 (0.9.5): channels gain request headers from the playlist, empty until the next sync. */
+    @Test
+    fun channelsGainRequestHeaders() {
+        val v10 = "migration-v10-test.db"
+        helper.createDatabase(v10, 10).close()
+        helper.runMigrationsAndValidate(v10, 11, true, Migrations.MIGRATION_10_11).close()
+    }
+
+    /** v10 (0.9.1): favourites stay, and start without a place in the Global favorites order. */
+    @Test
+    fun favoritesSurviveTheGlobalOrderUpgrade() {
+        val v9 = "migration-v9-test.db"
+        helper.createDatabase(v9, 9).apply {
+            execSQL("INSERT INTO favorite (playlistId, stableKey, addedAt, position) VALUES (1, 'k7', 99, 3)")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate(v9, 10, true, Migrations.MIGRATION_9_10)
+        db.query("SELECT position, globalPosition FROM favorite WHERE stableKey = 'k7'").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(3, c.getInt(0))
+            assertTrue(c.isNull(1))
+        }
+    }
+
+    /** v9 (0.8.9): playlists keep their login; backup addresses and the guide's "New" start empty. */
+    @Test
+    fun playlistsKeepTheirLoginWhenBackupAddressesArrive() {
+        val v8 = "migration-v8-test.db"
+        helper.createDatabase(v8, 8).apply {
+            execSQL("INSERT INTO playlist (id, name, type, xtreamServer, xtreamUser, xtreamPass, preferHls, enabled, sortIndex, loadLive, loadMovies, loadSeries) VALUES (1, 'X', 'XTREAM', 'http://a.tv', 'u', 'p', 0, 1, 0, 1, 1, 1)")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate(v8, 9, true, Migrations.MIGRATION_8_9)
+        db.query("SELECT xtreamServer, xtreamBackupServers FROM playlist WHERE id = 1").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("http://a.tv", c.getString(0))
+            assertTrue(c.isNull(1))
+        }
+    }
+
     /** v5: series keep their data and the new extras start empty. */
     @Test
     fun seriesSurviveTheMoviesAndSeriesUpgrade() {

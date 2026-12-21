@@ -97,6 +97,33 @@ class SettingsTest {
         rule.waitUntil(10_000) { runBlocking { graph.settings.settings.first() }.tmdbKey == "good-key" && rule.textExists("Key works") }
     }
 
+    /** Reddit (Sir-3842): Fire TV's file picker showed the backup but the remote couldn't select it; TVs now get Tiviate's own folders. */
+    @Test
+    fun restoreABackupOnATvOpensFoldersTheRemoteCanUse() {
+        launchWith(xtream = false)
+        val context = ApplicationProvider.getApplicationContext<TiviateApp>()
+        val before = runBlocking { app.tiviate.data.backup.BackupFiles.list(context) }.map { it.uri }.toSet()
+        try {
+            rule.onNodeWithTag("section_other").activate()
+            rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("backup_now") }
+            rule.onNodeWithTag("backup_now").activate()
+            rule.waitUntil(10_000) { rule.textExists("Saved to") }
+            rule.onNodeWithTag("backup_pick").activate()
+            rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("browser_system_picker") }
+            // It opens in the folder the backup was saved to, listing only backups.
+            rule.waitUntil(5_000) { rule.textExists("📄  tiviate-backup-") }
+            org.junit.Assert.assertFalse("only backups are listed", rule.textExists(".m3u"))
+            Thread.sleep(500)
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("screencap -p /sdcard/tiviate-restore-browser.png").close()
+            Thread.sleep(800)
+            val file = androidx.compose.ui.test.hasText("📄  tiviate-backup-", substring = true)
+            rule.onAllNodes(androidx.compose.ui.test.hasClickAction() and (file or androidx.compose.ui.test.hasAnyDescendant(file)))[0].activate()
+            rule.waitUntil(5_000) { rule.onAllNodesWithTagExists("backup_confirm") && !rule.onAllNodesWithTagExists("browser_system_picker") }
+        } finally {
+            runBlocking { app.tiviate.data.backup.BackupFiles.list(context).filter { it.uri !in before }.forEach { app.tiviate.data.backup.BackupFiles.delete(context, it.uri) } }
+        }
+    }
+
     /** On a short screen (a TV, a phone turned sideways) the list scrolls to the last section, "About", instead of hiding its name. */
     /** Settings → About: on the TV, QR codes for the maker's PayPal page and UPI ID (Fire TV has no browser); phones get buttons. */
     @Test
@@ -204,7 +231,7 @@ class SettingsTest {
                 about.positionInRoot.y + about.size.height <= screen,
             )
         } finally {
-            automation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
+            automation.setRotation(android.app.UiAutomation.ROTATION_FREEZE_0) // unfreezing left a TV emulator turned 90° for the tests after it
         }
     }
 
@@ -263,11 +290,26 @@ class SettingsTest {
         rule.waitUntil(10_000) { runBlocking { graph.db.epg().observeSources().first().all { it.lastSyncAt != null } } }
     }
 
+    /** GitHub #106: a link typed and then "Update guide now" (without Add) is kept and loaded. */
+    @Test
+    fun aTypedGuideLinkIsAddedByUpdateGuideNow() {
+        launchWith(xtream = false)
+        rule.onNodeWithTag("section_guide").activate()
+        rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("epg_url") }
+        rule.onNodeWithTag("epg_url").activate()
+        rule.onNodeWithTag("epg_url_input").performTextInput(" " + fixtures.url("/epg.xml?manual=1") + " ")
+        rule.onNodeWithTag("epg_refresh").activate()
+        rule.waitUntil(5_000) { runBlocking { graph.db.epg().observeSources().first().size == 2 } }
+        rule.waitUntil(10_000) { runBlocking { graph.db.epg().observeSources().first().all { it.lastSyncAt != null } } }
+    }
+
     /** Reddit wish: a choice of app icons (TV and player styles); the launcher changes once Tiviate leaves the screen. */
     @Test
     fun anAppIconCanBePicked() {
         launchWith(xtream = false)
         rule.onNodeWithTag("section_appearance").activate()
+        rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("setting_app_icon_group") }
+        rule.onNodeWithTag("setting_app_icon_group").activate() // folded away (discussion #83)
         rule.waitUntil(3_000) { rule.onAllNodesWithTagExists("app_icon_retro") }
         rule.onNodeWithTag("app_icon_retro").activate()
         rule.waitUntil(3_000) { rule.textExists("The new icon appears after you leave Tiviate.") }

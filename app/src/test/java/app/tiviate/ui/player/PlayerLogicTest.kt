@@ -50,6 +50,15 @@ class DisplayModeMatcherTest {
     }
 
     @Test
+    fun aTvThatAlsoOffers25And30HzStillGets50And60() {
+        val tv = listOf(25f, 30f, 50f, 60f, 24f, 120f).mapIndexed { i, hz -> DisplayModeInfo(i, 1920, 1080, hz) }
+        assertEquals(50f, DisplayModeMatcher.pick(tv, tv[3], 25f)?.refreshRate)
+        assertEquals(60f, DisplayModeMatcher.pick(tv, tv[3], 30f)?.refreshRate)
+        assertEquals(24f, DisplayModeMatcher.pick(tv, tv[3], 24f)?.refreshRate)
+        assertEquals(120f, DisplayModeMatcher.pick(tv, tv[3], 40f)?.refreshRate) // nothing up to 60 Hz fits
+    }
+
+    @Test
     fun noSwitchWhenNothingMatches() {
         assertNull(DisplayModeMatcher.pick(listOf(DisplayModeInfo(1, 1920, 1080, 60f)), DisplayModeInfo(1, 1920, 1080, 60f), 25f))
         assertNull(DisplayModeMatcher.pick(modes, modes[0], 0f))
@@ -66,5 +75,30 @@ class DisplayModeMatcherTest {
         assertEquals(1440 to 1080, f(DisplayMode.RATIO_4_3, 1280, 720))
         assertEquals("zoom enlarges the frame", 2304 to 1296, f(DisplayMode.FIT, 1280, 720, zoom = 120))
         assertEquals("unknown video size fills the screen", 1920 to 1080, f(DisplayMode.FIT, 0, 0))
+    }
+}
+
+/** GitHub #81: holding Left/Right in the archive goes faster the longer it is held. */
+class ArchiveSkipTest {
+    @Test
+    fun aHeldSkipGrowsFromTheSetStepToOneAndThenFiveMinutes() {
+        assertEquals("a press: the set skip", 10, archiveStepSec(heldMs = 0, skipSec = 10))
+        assertEquals(10, archiveStepSec(heldMs = 1_400, skipSec = 10))
+        assertEquals("held a while: a minute", 60, archiveStepSec(heldMs = 2_000, skipSec = 10))
+        assertEquals("held long: five minutes", 300, archiveStepSec(heldMs = 5_000, skipSec = 10))
+        assertEquals("a bigger set skip is never made smaller", 600, archiveStepSec(heldMs = 5_000, skipSec = 600))
+    }
+}
+
+/** Reddit (alex-young5808): switching channels on a wide phone, the kept picture isn't stretched to the screen and back. */
+class KeptVideoSizeTest {
+    @Test
+    fun whileTheNextChannelsSizeIsUnknownTheLastOneStandsIn() {
+        val last = androidx.compose.ui.unit.IntSize(1920, 1080)
+        assertEquals(last, keptVideoSize(androidx.compose.ui.unit.IntSize(0, 0), last))
+        assertEquals(androidx.compose.ui.unit.IntSize(720, 576), keptVideoSize(androidx.compose.ui.unit.IntSize(720, 576), last))
+        // On a 20:9 phone the frame then stays 16:9 (Fit), not the whole screen.
+        val phone = videoFrame(DisplayMode.FIT, 100, 2400, 1080, last.width, last.height)
+        assertEquals(1920, phone.width)
     }
 }
